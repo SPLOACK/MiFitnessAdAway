@@ -701,10 +701,18 @@ public class AdAwayModule extends XposedModule {
             handledCards.add(key);
             return;
         }
+        int h = node.getHeight();
+        if (h <= 0) {
+            h = node.getMeasuredHeight();
+        }
+        if (h <= 0) {
+            // 还没测量完：不记账，下一轮扫描再处理，避免"记账了但没补偿"的永久留白
+            return;
+        }
         handledCards.add(key);
         node.setVisibility(View.GONE);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
-                + " layer=" + node.getClass().getSimpleName() + " (h=" + node.getHeight() + ")");
+                + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
         shiftSiblingsAfter(node);
 
         ViewParent p = node.getParent();
