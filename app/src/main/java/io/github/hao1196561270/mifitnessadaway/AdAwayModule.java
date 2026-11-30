@@ -178,11 +178,7 @@ public class AdAwayModule extends XposedModule {
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
             hookMineDoctor(cl);
         }
-        // 网络层拦截会员推广接口（VIP 卡/问诊卡的数据源，思路来自 PureMiFitness）
-        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
-            hookOkhttpPromo(cl);
-        }
-        // RN「我的」页视图树扫描兜底（配合 margin 压缩占位，避免留白）
+        // RN「我的」页视图树扫描兜底（VIP 卡/问诊卡为 JS 渲染，数据层不可达时隐藏文本节点）
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
             hookMineFragmentV4ViewScan(cl);
         }
@@ -300,13 +296,14 @@ public class AdAwayModule extends XposedModule {
      */
     private void hookMemberVip(ClassLoader cl) throws Throwable {
         String helper = "com.xiaomi.fitness.membership.impl.MembershipHelperImpl";
+        Class<?> cont = Class.forName("kotlin.coroutines.Continuation", true, cl);
 
         hookSuspendReturnNull(cl, helper, "getPaymentsPromotion",
-                Prefs.KEY_ENABLE_MINE_VIP, boolean.class);
+                Prefs.KEY_ENABLE_MINE_VIP, cont);
         hookSuspendReturnNull(cl, helper, "getOperationConfig",
-                Prefs.KEY_ENABLE_MINE_VIP, boolean.class);
+                Prefs.KEY_ENABLE_MINE_VIP, cont);
         hookSuspendReturnNull(cl, helper, "getVipInfo",
-                Prefs.KEY_ENABLE_MINE_VIP, boolean.class, boolean.class);
+                Prefs.KEY_ENABLE_MINE_VIP, boolean.class, cont);
 
         hookAidongVipEntrance(cl);
         hookMineVipGone(cl);
@@ -388,25 +385,11 @@ public class AdAwayModule extends XposedModule {
         });
     }
 
-    /** 按"方法名+参数个数"找方法，避开 R8 混淆 / Continuation 类对象不一致的问题。 */
-    private Method findMethodByArity(Class<?> clazz, String name, int arity) {
-        for (Method cand : clazz.getDeclaredMethods()) {
-            if (cand.getName().equals(name) && cand.getParameterCount() == arity) {
-                return cand;
-            }
-        }
-        return null;
-    }
-
     private void hookSuspendReturnNull(ClassLoader cl, String clsName, String methodName,
-                                       String prefsKey, Class<?>... ignoredParamTypes) throws Throwable {
-        final int arity = ignoredParamTypes.length;
+                                       String prefsKey, Class<?>... paramTypes) throws Throwable {
         tryHook(clsName + "." + methodName, () -> {
             Class<?> clazz = Class.forName(clsName, true, cl);
-            Method m = findMethodByArity(clazz, methodName, arity);
-            if (m == null) {
-                throw new NoSuchMethodException(clsName + "." + methodName + "/" + arity);
-            }
+            Method m = clazz.getDeclaredMethod(methodName, paramTypes);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
                 if (!Prefs.enabled(mPrefs, prefsKey)) {
@@ -458,8 +441,9 @@ public class AdAwayModule extends XposedModule {
      * RN 问诊卡无数据可渲染。
      */
     private void hookMineDoctor(ClassLoader cl) throws Throwable {
+        Class<?> cont = Class.forName("kotlin.coroutines.Continuation", true, cl);
         hookSuspendReturnNull(cl, "com.xiaomi.fitness.mine.doctor.DoctorDataRequest",
-                "getDoctorDataResult", Prefs.KEY_ENABLE_MINE_DOCTOR, boolean.class);
+                "getDoctorDataResult", Prefs.KEY_ENABLE_MINE_DOCTOR, cont);
 
         // 双保险：MineV4ViewModel.getDoctorDataResult() no-op（不再 launch 协程）
         tryHook("MineV4ViewModel.getDoctorDataResult", () -> {
@@ -486,96 +470,6 @@ public class AdAwayModule extends XposedModule {
                 return new androidx.lifecycle.MutableLiveData<>();
             });
         });
-    }
-
-    // ===================== 网络层拦截会员推广接口 =====================
-
-    private static final String[] PROMO_MARKERS = {
-            "payments/promotion",
-            "membership/config",
-            "membership/info/v2",
-            "get_medical_member_benefit",
-            "get_alipay_doctor_item",
-            "get_alipay_inquiry_info"
-    };
-
-    private static final String FAKE_PROMO_JSON =
-            "{\"code\":0,\"message\":\"ok\",\"result\":{\"alipayDoctorItem\":[]}}";
-
-    private void hookOkhttpPromo(ClassLoader cl) throws Throwable {
-        tryHook("okhttp3.internal.cache.CacheInterceptor.intercept (promo)", () -> {
-            Class<?> ci = Class.forName("okhttp3.internal.cache.CacheInterceptor", true, cl);
-            Class<?> chainCls = Class.forName("okhttp3.Interceptor$Chain", true, cl);
-            Method m = ci.getDeclaredMethod("intercept", chainCls);
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
-                        && !Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
-                    return chain.proceed();
-                }
-                Object okChain = chain.getArg(0);
-                String url = callString(callObject(okChain, "request"), "url");
-                if (url == null || !isPromoUrl(url)) {
-                    return chain.proceed();
-                }
-                Object fake = buildFakeResponse(cl, okChain);
-                if (fake == null) {
-                    return chain.proceed();
-                }
-                if (debugLog()) {
-                    log(Log.INFO, TAG, "promo blocked: " + url);
-                }
-                return fake;
-            });
-        });
-    }
-
-    private static boolean isPromoUrl(String url) {
-        for (String marker : PROMO_MARKERS) {
-            if (url.contains(marker)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static Object callObject(Object target, String method) {
-        try {
-            return target.getClass().getMethod(method).invoke(target);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static String callString(Object target, String method) {
-        Object r = callObject(target, method);
-        return r == null ? null : r.toString();
-    }
-
-    private Object buildFakeResponse(ClassLoader cl, Object okChain) {
-        try {
-            Object request = callObject(okChain, "request");
-            Class<?> reqCls = Class.forName("okhttp3.Request", true, cl);
-            Class<?> protoCls = Class.forName("okhttp3.Protocol", true, cl);
-            Class<?> mtCls = Class.forName("okhttp3.MediaType", true, cl);
-            Class<?> rbCls = Class.forName("okhttp3.ResponseBody", true, cl);
-            Class<?> builderCls = Class.forName("okhttp3.Response$Builder", true, cl);
-            Object builder = builderCls.getConstructor().newInstance();
-            builderCls.getMethod("request", reqCls).invoke(builder, request);
-            Object proto = protoCls.getField("HTTP_1_1").get(null);
-            builderCls.getMethod("protocol", protoCls).invoke(builder, proto);
-            builderCls.getMethod("code", int.class).invoke(builder, 200);
-            builderCls.getMethod("message", String.class).invoke(builder, "OK");
-            Object mediaType = mtCls.getMethod("parse", String.class)
-                    .invoke(null, "application/json; charset=utf-8");
-            Object body = rbCls.getMethod("create", mtCls, String.class)
-                    .invoke(null, mediaType, FAKE_PROMO_JSON);
-            builderCls.getMethod("body", rbCls).invoke(builder, body);
-            return builderCls.getMethod("build").invoke(builder);
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "fake promo response failed", t);
-            return null;
-        }
     }
 
     // ===================== RN「我的」页视图树扫描兜底 =====================
@@ -803,18 +697,14 @@ public class AdAwayModule extends XposedModule {
         if (handledCards.contains(key)) {
             return;
         }
-        int h = node.getHeight();
-        if (h <= 0) {
-            h = node.getMeasuredHeight();
-        }
-        if (h <= 0) {
-            // 还没测量完：不记账，下一轮扫描再处理，避免"记账了但平移 0"的永久留白
+        if (node.getVisibility() == View.GONE) {
+            handledCards.add(key);
             return;
         }
         handledCards.add(key);
         node.setVisibility(View.GONE);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
-                + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
+                + " layer=" + node.getClass().getSimpleName() + " (h=" + node.getHeight() + ")");
         shiftSiblingsAfter(node);
 
         ViewParent p = node.getParent();
@@ -874,7 +764,7 @@ public class AdAwayModule extends XposedModule {
                 }
                 if (after && child.getVisibility() != View.GONE) {
                     child.setTranslationY(child.getTranslationY() - h);
-                    // 关键：同时压 margin，让布局真正收缩（RN 页防止留下空白）
+                    // 关键：同时压 margin 并重排，让 RN 布局槽位真正塌陷，避免删卡后留白
                     ViewGroup.LayoutParams lp = child.getLayoutParams();
                     if (lp instanceof ViewGroup.MarginLayoutParams) {
                         ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
@@ -2424,17 +2314,17 @@ public class AdAwayModule extends XposedModule {
         tryHook("MembershipDialogManager.showMembershipExpiredFaceDialog (vip popup)", () -> {
             Class<?> clazz = Class.forName(
                     "com.xiaomi.fitness.membership.dialog.MembershipDialogManager", true, cl);
-            Method m = findMethodByArity(clazz, "showMembershipExpiredFaceDialog", 3);
-            if (m == null) {
-                throw new NoSuchMethodException(
-                        "MembershipDialogManager.showMembershipExpiredFaceDialog/3");
-            }
+            Class<?> fa = Class.forName("androidx.fragment.app.FragmentActivity", true, cl);
+            Class<?> data = Class.forName(
+                    "com.xiaomi.fitness.membership.export.data.VipExpiredFaceData", true, cl);
+            Class<?> fn0 = Class.forName("kotlin.jvm.functions.Function0", true, cl);
+            Method m = clazz.getDeclaredMethod("showMembershipExpiredFaceDialog", fa, data, fn0);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
                 if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_VIP_POPUP)) {
                     return chain.proceed();
                 }
-                invokeDismissCallback(chain.getArg(2));
+                invokeDismissCallback(chain.getArg(2), fn0);
                 if (debugLog()) {
                     log(Log.INFO, TAG, "vip popup blocked");
                 }
@@ -2447,21 +2337,19 @@ public class AdAwayModule extends XposedModule {
      * 反射调用 kotlin Function0（零参方法）。弹窗的 dismissAction 靠它继续
      * 后续流程，漏调会断链；调用失败只记日志，绝不抛出去影响拦截。
      */
-    private void invokeDismissCallback(Object fn) {
-        if (fn == null) {
+    private void invokeDismissCallback(Object fn, Class<?> fn0) {
+        if (fn == null || fn0 == null) {
             return;
         }
         try {
-            for (Method cand : fn.getClass().getMethods()) {
-                if (cand.getParameterCount() == 0
-                        && cand.getDeclaringClass() != Object.class) {
+            for (Method cand : fn0.getMethods()) {
+                if (cand.getParameterTypes().length == 0) {
                     cand.setAccessible(true);
                     cand.invoke(fn);
                     return;
                 }
             }
-            log(Log.ERROR, TAG, "dismiss callback: no zero-arg method on "
-                    + fn.getClass().getName());
+            log(Log.ERROR, TAG, "dismiss callback: no zero-arg method on " + fn0.getName());
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "dismiss callback failed", t);
         }
