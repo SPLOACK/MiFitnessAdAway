@@ -178,7 +178,12 @@ public class AdAwayModule extends XposedModule {
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
             hookMineDoctor(cl);
         }
-        // RN「我的」页视图树扫描兜底（VIP 卡/问诊卡为 JS 渲染，数据层不可达时隐藏文本节点）
+        // 网络层拦截会员推广接口（VIP 卡/问诊卡的数据源，思路来自 PureMiFitness）
+        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
+            hookOkhttpPromo(cl);
+        }
+        // RN「我的」页视图树扫描兜底：已关闭（该方案在 RN 页会留下空白，
+        // 我的页的会员卡/问诊卡改由 hookOkhttpPromo 在网络层拦截）
         // if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
         //     hookMineFragmentV4ViewScan(cl);
         // }
@@ -296,14 +301,13 @@ public class AdAwayModule extends XposedModule {
      */
     private void hookMemberVip(ClassLoader cl) throws Throwable {
         String helper = "com.xiaomi.fitness.membership.impl.MembershipHelperImpl";
-        Class<?> cont = Class.forName("kotlin.coroutines.Continuation", true, cl);
 
         hookSuspendReturnNull(cl, helper, "getPaymentsPromotion",
-                Prefs.KEY_ENABLE_MINE_VIP, cont);
+                Prefs.KEY_ENABLE_MINE_VIP, boolean.class);
         hookSuspendReturnNull(cl, helper, "getOperationConfig",
-                Prefs.KEY_ENABLE_MINE_VIP, cont);
+                Prefs.KEY_ENABLE_MINE_VIP, boolean.class);
         hookSuspendReturnNull(cl, helper, "getVipInfo",
-                Prefs.KEY_ENABLE_MINE_VIP, boolean.class, cont);
+                Prefs.KEY_ENABLE_MINE_VIP, boolean.class, boolean.class);
 
         hookAidongVipEntrance(cl);
         hookMineVipGone(cl);
@@ -385,7 +389,7 @@ public class AdAwayModule extends XposedModule {
         });
     }
 
-        /** 按"方法名+参数个数"找方法，避开 R8 混淆/Continuation 类对象不一致的问题。 */
+    /** 按"方法名+参数个数"找方法，避开 R8 混淆 / Continuation 类对象不一致的问题。 */
     private Method findMethodByArity(Class<?> clazz, String name, int arity) {
         for (Method cand : clazz.getDeclaredMethods()) {
             if (cand.getName().equals(name) && cand.getParameterCount() == arity) {
@@ -455,9 +459,8 @@ public class AdAwayModule extends XposedModule {
      * RN 问诊卡无数据可渲染。
      */
     private void hookMineDoctor(ClassLoader cl) throws Throwable {
-        Class<?> cont = Class.forName("kotlin.coroutines.Continuation", true, cl);
         hookSuspendReturnNull(cl, "com.xiaomi.fitness.mine.doctor.DoctorDataRequest",
-                "getDoctorDataResult", Prefs.KEY_ENABLE_MINE_DOCTOR, cont);
+                "getDoctorDataResult", Prefs.KEY_ENABLE_MINE_DOCTOR, boolean.class);
 
         // 双保险：MineV4ViewModel.getDoctorDataResult() no-op（不再 launch 协程）
         tryHook("MineV4ViewModel.getDoctorDataResult", () -> {
@@ -484,6 +487,96 @@ public class AdAwayModule extends XposedModule {
                 return new androidx.lifecycle.MutableLiveData<>();
             });
         });
+    }
+
+    // ===================== 网络层拦截会员推广接口 =====================
+
+    private static final String[] PROMO_MARKERS = {
+            "payments/promotion",
+            "membership/config",
+            "membership/info/v2",
+            "get_medical_member_benefit",
+            "get_alipay_doctor_item",
+            "get_alipay_inquiry_info"
+    };
+
+    private static final String FAKE_PROMO_JSON =
+            "{\"code\":0,\"message\":\"ok\",\"result\":{\"alipayDoctorItem\":[]}}";
+
+    private void hookOkhttpPromo(ClassLoader cl) throws Throwable {
+        tryHook("okhttp3.internal.cache.CacheInterceptor.intercept (promo)", () -> {
+            Class<?> ci = Class.forName("okhttp3.internal.cache.CacheInterceptor", true, cl);
+            Class<?> chainCls = Class.forName("okhttp3.Interceptor$Chain", true, cl);
+            Method m = ci.getDeclaredMethod("intercept", chainCls);
+            m.setAccessible(true);
+            hook(m).intercept(chain -> {
+                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
+                        && !Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
+                    return chain.proceed();
+                }
+                Object okChain = chain.getArg(0);
+                String url = callString(callObject(okChain, "request"), "url");
+                if (url == null || !isPromoUrl(url)) {
+                    return chain.proceed();
+                }
+                Object fake = buildFakeResponse(cl, okChain);
+                if (fake == null) {
+                    return chain.proceed();
+                }
+                if (debugLog()) {
+                    log(Log.INFO, TAG, "promo blocked: " + url);
+                }
+                return fake;
+            });
+        });
+    }
+
+    private static boolean isPromoUrl(String url) {
+        for (String marker : PROMO_MARKERS) {
+            if (url.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Object callObject(Object target, String method) {
+        try {
+            return target.getClass().getMethod(method).invoke(target);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String callString(Object target, String method) {
+        Object r = callObject(target, method);
+        return r == null ? null : r.toString();
+    }
+
+    private Object buildFakeResponse(ClassLoader cl, Object okChain) {
+        try {
+            Object request = callObject(okChain, "request");
+            Class<?> reqCls = Class.forName("okhttp3.Request", true, cl);
+            Class<?> protoCls = Class.forName("okhttp3.Protocol", true, cl);
+            Class<?> mtCls = Class.forName("okhttp3.MediaType", true, cl);
+            Class<?> rbCls = Class.forName("okhttp3.ResponseBody", true, cl);
+            Class<?> builderCls = Class.forName("okhttp3.Response$Builder", true, cl);
+            Object builder = builderCls.getConstructor().newInstance();
+            builderCls.getMethod("request", reqCls).invoke(builder, request);
+            Object proto = protoCls.getField("HTTP_1_1").get(null);
+            builderCls.getMethod("protocol", protoCls).invoke(builder, proto);
+            builderCls.getMethod("code", int.class).invoke(builder, 200);
+            builderCls.getMethod("message", String.class).invoke(builder, "OK");
+            Object mediaType = mtCls.getMethod("parse", String.class)
+                    .invoke(null, "application/json; charset=utf-8");
+            Object body = rbCls.getMethod("create", mtCls, String.class)
+                    .invoke(null, mediaType, FAKE_PROMO_JSON);
+            builderCls.getMethod("body", rbCls).invoke(builder, body);
+            return builderCls.getMethod("build").invoke(builder);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "fake promo response failed", t);
+            return null;
+        }
     }
 
     // ===================== RN「我的」页视图树扫描兜底 =====================
@@ -705,7 +798,7 @@ public class AdAwayModule extends XposedModule {
         }
     }
 
-        /** 逐层上卷：GONE 当前节点 → 上移兄弟 → 若父容器无正常文案则继续上卷 */
+    /** 逐层上卷：GONE 当前节点 → 上移兄弟 → 若父容器无正常文案则继续上卷 */
     private void collapseUp(View node, String text) {
         String key = Integer.toHexString(System.identityHashCode(node));
         if (handledCards.contains(key)) {
@@ -758,7 +851,7 @@ public class AdAwayModule extends XposedModule {
         return false;
     }
 
-        /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
+    /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
     private void shiftSiblingsAfter(View goneView) {
         try {
             ViewParent p = goneView.getParent();
@@ -2324,17 +2417,17 @@ public class AdAwayModule extends XposedModule {
         tryHook("MembershipDialogManager.showMembershipExpiredFaceDialog (vip popup)", () -> {
             Class<?> clazz = Class.forName(
                     "com.xiaomi.fitness.membership.dialog.MembershipDialogManager", true, cl);
-            Class<?> fa = Class.forName("androidx.fragment.app.FragmentActivity", true, cl);
-            Class<?> data = Class.forName(
-                    "com.xiaomi.fitness.membership.export.data.VipExpiredFaceData", true, cl);
-            Class<?> fn0 = Class.forName("kotlin.jvm.functions.Function0", true, cl);
-            Method m = clazz.getDeclaredMethod("showMembershipExpiredFaceDialog", fa, data, fn0);
+            Method m = findMethodByArity(clazz, "showMembershipExpiredFaceDialog", 3);
+            if (m == null) {
+                throw new NoSuchMethodException(
+                        "MembershipDialogManager.showMembershipExpiredFaceDialog/3");
+            }
             m.setAccessible(true);
             hook(m).intercept(chain -> {
                 if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_VIP_POPUP)) {
                     return chain.proceed();
                 }
-                invokeDismissCallback(chain.getArg(2), fn0);
+                invokeDismissCallback(chain.getArg(2));
                 if (debugLog()) {
                     log(Log.INFO, TAG, "vip popup blocked");
                 }
@@ -2347,19 +2440,21 @@ public class AdAwayModule extends XposedModule {
      * 反射调用 kotlin Function0（零参方法）。弹窗的 dismissAction 靠它继续
      * 后续流程，漏调会断链；调用失败只记日志，绝不抛出去影响拦截。
      */
-    private void invokeDismissCallback(Object fn, Class<?> fn0) {
-        if (fn == null || fn0 == null) {
+    private void invokeDismissCallback(Object fn) {
+        if (fn == null) {
             return;
         }
         try {
-            for (Method cand : fn0.getMethods()) {
-                if (cand.getParameterTypes().length == 0) {
+            for (Method cand : fn.getClass().getMethods()) {
+                if (cand.getParameterCount() == 0
+                        && cand.getDeclaringClass() != Object.class) {
                     cand.setAccessible(true);
                     cand.invoke(fn);
                     return;
                 }
             }
-            log(Log.ERROR, TAG, "dismiss callback: no zero-arg method on " + fn0.getName());
+            log(Log.ERROR, TAG, "dismiss callback: no zero-arg method on "
+                    + fn.getClass().getName());
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "dismiss callback failed", t);
         }
