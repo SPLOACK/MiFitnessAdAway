@@ -179,9 +179,9 @@ public class AdAwayModule extends XposedModule {
             hookMineDoctor(cl);
         }
         // RN「我的」页视图树扫描兜底（VIP 卡/问诊卡为 JS 渲染，数据层不可达时隐藏文本节点）
-        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
-            hookMineFragmentV4ViewScan(cl);
-        }
+        // if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
+        //     hookMineFragmentV4ViewScan(cl);
+        // }
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_SPORT_BANNER)) {
             hookSportBanner(cl);
         }
