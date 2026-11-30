@@ -691,20 +691,24 @@ public class AdAwayModule extends XposedModule {
         }
     }
 
-    /** 逐层上卷：GONE 当前节点 → 上移兄弟 → 若父容器无正常文案则继续上卷 */
+        /** 逐层上卷：GONE 当前节点 → 上移兄弟 → 若父容器无正常文案则继续上卷 */
     private void collapseUp(View node, String text) {
         String key = Integer.toHexString(System.identityHashCode(node));
         if (handledCards.contains(key)) {
             return;
         }
-        if (node.getVisibility() == View.GONE) {
-            handledCards.add(key);
+        int h = node.getHeight();
+        if (h <= 0) {
+            h = node.getMeasuredHeight();
+        }
+        if (h <= 0) {
+            // 还没测量完：不记账，下一轮扫描再处理，避免"记账了但平移 0"的永久留白
             return;
         }
         handledCards.add(key);
         node.setVisibility(View.GONE);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
-                + " layer=" + node.getClass().getSimpleName() + " (h=" + node.getHeight() + ")");
+                + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
         shiftSiblingsAfter(node);
 
         ViewParent p = node.getParent();
@@ -740,7 +744,7 @@ public class AdAwayModule extends XposedModule {
         return false;
     }
 
-    /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
+        /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
     private void shiftSiblingsAfter(View goneView) {
         try {
             ViewParent p = goneView.getParent();
@@ -749,6 +753,12 @@ public class AdAwayModule extends XposedModule {
             }
             ViewGroup vg = (ViewGroup) p;
             int h = goneView.getHeight();
+            if (h <= 0) {
+                h = goneView.getMeasuredHeight();
+            }
+            if (h <= 0) {
+                return;
+            }
             boolean after = false;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 View child = vg.getChildAt(i);
