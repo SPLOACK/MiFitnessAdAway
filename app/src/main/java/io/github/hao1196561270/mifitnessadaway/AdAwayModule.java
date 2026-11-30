@@ -181,13 +181,11 @@ public class AdAwayModule extends XposedModule {
         // 网络层拦截会员推广接口（VIP 卡/问诊卡的数据源，思路来自 PureMiFitness）
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
             hookOkhttpPromo(cl);
-            hookMineItemKill(cl);
         }
-        // RN「我的」页视图树扫描兜底：已关闭（该方案在 RN 页会留下空白，
-        // 我的页的会员卡/问诊卡改由 hookOkhttpPromo 在网络层拦截）
-        // if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
-        //     hookMineFragmentV4ViewScan(cl);
-        // }
+        // RN「我的」页视图树扫描兜底（配合 margin 压缩占位，避免留白）
+        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
+            hookMineFragmentV4ViewScan(cl);
+        }
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_SPORT_BANNER)) {
             hookSportBanner(cl);
         }
@@ -490,44 +488,6 @@ public class AdAwayModule extends XposedModule {
         });
     }
 
-    // ===================== 我的页条目/横幅 LiveData 清空 =====================
-
-    private void hookMineItemKill(ClassLoader cl) throws Throwable {
-        tryHook("MineV4ViewModel.getBannerItem (empty)", () -> {
-            Class<?> clazz = Class.forName("com.xiaomi.fitness.mine.v4.MineV4ViewModel", true, cl);
-            Method m = clazz.getDeclaredMethod("getBannerItem");
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)) {
-                    return chain.proceed();
-                }
-                return new androidx.lifecycle.MutableLiveData<>();
-            });
-        });
-        tryHook("MineV4ViewModel.getRemoteItemList (empty)", () -> {
-            Class<?> clazz = Class.forName("com.xiaomi.fitness.mine.v4.MineV4ViewModel", true, cl);
-            Method m = clazz.getDeclaredMethod("getRemoteItemList");
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
-                    return chain.proceed();
-                }
-                return new androidx.lifecycle.MutableLiveData<>();
-            });
-        });
-        tryHook("MineV4ViewModel.addVipItem (no-op)", () -> {
-            Class<?> clazz = Class.forName("com.xiaomi.fitness.mine.v4.MineV4ViewModel", true, cl);
-            Method m = clazz.getDeclaredMethod("addVipItem");
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)) {
-                    return chain.proceed();
-                }
-                return null;
-            });
-        });
-    }
-
     // ===================== 网络层拦截会员推广接口 =====================
 
     private static final String[] PROMO_MARKERS = {
@@ -536,9 +496,7 @@ public class AdAwayModule extends XposedModule {
             "membership/info/v2",
             "get_medical_member_benefit",
             "get_alipay_doctor_item",
-            "get_alipay_inquiry_item",
-            "get_alipay_inquiry_info",
-            "alipay"
+            "get_alipay_inquiry_info"
     };
 
     private static final String FAKE_PROMO_JSON =
@@ -916,6 +874,14 @@ public class AdAwayModule extends XposedModule {
                 }
                 if (after && child.getVisibility() != View.GONE) {
                     child.setTranslationY(child.getTranslationY() - h);
+                    // 关键：同时压 margin，让布局真正收缩（RN 页防止留下空白）
+                    ViewGroup.LayoutParams lp = child.getLayoutParams();
+                    if (lp instanceof ViewGroup.MarginLayoutParams) {
+                        ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                        mlp.topMargin -= h;
+                        child.setLayoutParams(mlp);
+                    }
+                    child.requestLayout();
                     if (debugLog()) {
                         log(Log.INFO, TAG, "shifted up by " + h + ": " + child.getClass().getSimpleName());
                     }
