@@ -169,8 +169,10 @@ public class AdAwayModule extends XposedModule {
         hookBannerListGetter(cl, "com.fitness.banner.export.compare.BannerResponseResultV1", "getBannerList");
         hookBannerListGetter(cl, "com.fitness.banner.export.compare.BannerResponseResultV2", "getBannerList");
 
-        // 健康首页运营 banner（3.62 新增）：清空数据源，受总开关控制
+        // 健康首页运营 banner（3.62 新增）：清空数据源 + 视图层兜底，受总开关控制
         hookHealthOperationalBanner(cl);
+        hookHealthBannerScan(cl);
+        hookHealthBannerRequests(cl);
 
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_SPLASH)) {
             hookSplashAdPreference(cl);
@@ -296,6 +298,98 @@ public class AdAwayModule extends XposedModule {
                     return chain.proceed();
                 }
                 return new androidx.lifecycle.MutableLiveData<>();
+            });
+        });
+    }
+
+    /**
+     * 健康首页运营 banner 视图兜底：3.62 的「运动健康 好物精选」整张图是服务端下发，
+     * 文案不在 dex 里（文字渲染在图片上），所以按视图类名扫：类名含 Banner 的大块视图，
+     * GONE 其卡片容器。健康页是原生布局，GONE 后自动重排，无需手工 shift。
+     */
+    private void hookHealthBannerScan(ClassLoader cl) throws Throwable {
+        tryHook("HealthV2Fragment.onViewCreated (health banner scan)", () -> {
+            Class<?> clazz = Class.forName("com.xiaomi.fitness.homepage.HealthV2Fragment", true, cl);
+            Method m = clazz.getDeclaredMethod("onViewCreated", View.class, Bundle.class);
+            m.setAccessible(true);
+            hook(m).intercept(chain -> {
+                Object result = chain.proceed();
+                View root = (View) chain.getArg(0);
+                if (root != null) {
+                    scheduleRepeat(root, 0, "health banner scan error", this::hideHealthBanner, 12);
+                }
+                return result;
+            });
+        });
+    }
+
+    private void hideHealthBanner(View v) {
+        if (v == null) {
+            return;
+        }
+        String cls = v.getClass().getName();
+        if (cls.contains("Banner") && !(v instanceof TextView) && v.getHeight() >= 100) {
+            hideBannerCard(v);
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                hideHealthBanner(vg.getChildAt(i));
+            }
+        }
+    }
+
+    private void hideBannerCard(View bannerView) {
+        View card = bannerView;
+        ViewParent p = bannerView.getParent();
+        if (p instanceof ViewGroup && ((ViewGroup) p).getHeight() >= 180) {
+            card = (ViewGroup) p;
+        }
+        String key = Integer.toHexString(System.identityHashCode(card));
+        if (handledCards.contains(key)) {
+            return;
+        }
+        handledCards.add(key);
+        card.setVisibility(View.GONE);
+        log(Log.INFO, TAG, "health banner hidden: " + card.getClass().getName()
+                + " h=" + card.getHeight());
+    }
+
+    /**
+     * 掐掉健康页 banner 请求（3.62 新横幅的源头）：
+     * HealthV2Fragment.requestOperationalBanners/requestHealthTabBanner/requestBannersV4
+     * 与 HealthViewModel.loadBannerList 均 no-op → banner 数据不加载 → 不渲染。
+     */
+    private void hookHealthBannerRequests(ClassLoader cl) throws Throwable {
+        tryHook("HealthV2Fragment banner requests (no-op)", () -> {
+            Class<?> frag = Class.forName("com.xiaomi.fitness.homepage.HealthV2Fragment", true, cl);
+            for (String name : new String[]{"requestOperationalBanners", "requestHealthTabBanner", "requestBannersV4"}) {
+                final String methodName = name;
+                tryHook("HealthV2Fragment." + methodName + " (no-op)", () -> {
+                    Method m = frag.getDeclaredMethod(methodName);
+                    m.setAccessible(true);
+                    hook(m).intercept(chain -> {
+                        if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)) {
+                            return chain.proceed();
+                        }
+                        if (debugLog()) {
+                            log(Log.INFO, TAG, "health banner request skipped: " + methodName);
+                        }
+                        return null;
+                    });
+                });
+            }
+        });
+        tryHook("HealthViewModel.loadBannerList (no-op)", () -> {
+            Class<?> vm = Class.forName("com.xiaomi.fitness.homepage.HealthViewModel", true, cl);
+            Method m = vm.getDeclaredMethod("loadBannerList");
+            m.setAccessible(true);
+            hook(m).intercept(chain -> {
+                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)) {
+                    return chain.proceed();
+                }
+                return null;
             });
         });
     }
@@ -541,6 +635,9 @@ public class AdAwayModule extends XposedModule {
     private static final String FAKE_PROMO_JSON =
             "{\"code\":0,\"message\":\"ok\",\"result\":{\"alipayDoctorItem\":[]}}";
 
+    private static final String FAKE_BANNER_JSON =
+            "{\"code\":0,\"message\":\"ok\",\"result\":{}}";
+
     private void hookOkhttpPromo(ClassLoader cl) throws Throwable {
         tryHook("okhttp3.internal.cache.CacheInterceptor.intercept (promo)", () -> {
             Class<?> ci = Class.forName("okhttp3.internal.cache.CacheInterceptor", true, cl);
@@ -554,15 +651,20 @@ public class AdAwayModule extends XposedModule {
                 }
                 Object okChain = chain.getArg(0);
                 String url = callString(callObject(okChain, "request"), "url");
-                if (url == null || !isPromoUrl(url)) {
+                if (url == null) {
                     return chain.proceed();
                 }
-                Object fake = buildFakeResponse(cl, okChain);
+                boolean promo = isPromoUrl(url);
+                boolean banner = url.contains("banner");
+                if (!promo && !banner) {
+                    return chain.proceed();
+                }
+                Object fake = buildFakeResponse(cl, okChain, promo ? FAKE_PROMO_JSON : FAKE_BANNER_JSON);
                 if (fake == null) {
                     return chain.proceed();
                 }
                 if (debugLog()) {
-                    log(Log.INFO, TAG, "promo blocked: " + url);
+                    log(Log.INFO, TAG, (promo ? "promo blocked: " : "banner blocked: ") + url);
                 }
                 return fake;
             });
@@ -591,7 +693,7 @@ public class AdAwayModule extends XposedModule {
         return r == null ? null : r.toString();
     }
 
-    private Object buildFakeResponse(ClassLoader cl, Object okChain) {
+    private Object buildFakeResponse(ClassLoader cl, Object okChain, String json) {
         try {
             Object request = callObject(okChain, "request");
             Class<?> reqCls = Class.forName("okhttp3.Request", true, cl);
@@ -608,7 +710,7 @@ public class AdAwayModule extends XposedModule {
             Object mediaType = mtCls.getMethod("parse", String.class)
                     .invoke(null, "application/json; charset=utf-8");
             Object body = rbCls.getMethod("create", mtCls, String.class)
-                    .invoke(null, mediaType, FAKE_PROMO_JSON);
+                    .invoke(null, mediaType, json);
             builderCls.getMethod("body", rbCls).invoke(builder, body);
             return builderCls.getMethod("build").invoke(builder);
         } catch (Throwable t) {
