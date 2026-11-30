@@ -385,11 +385,25 @@ public class AdAwayModule extends XposedModule {
         });
     }
 
+        /** 按"方法名+参数个数"找方法，避开 R8 混淆/Continuation 类对象不一致的问题。 */
+    private Method findMethodByArity(Class<?> clazz, String name, int arity) {
+        for (Method cand : clazz.getDeclaredMethods()) {
+            if (cand.getName().equals(name) && cand.getParameterCount() == arity) {
+                return cand;
+            }
+        }
+        return null;
+    }
+
     private void hookSuspendReturnNull(ClassLoader cl, String clsName, String methodName,
-                                       String prefsKey, Class<?>... paramTypes) throws Throwable {
+                                       String prefsKey, Class<?>... ignoredParamTypes) throws Throwable {
+        final int arity = ignoredParamTypes.length;
         tryHook(clsName + "." + methodName, () -> {
             Class<?> clazz = Class.forName(clsName, true, cl);
-            Method m = clazz.getDeclaredMethod(methodName, paramTypes);
+            Method m = findMethodByArity(clazz, methodName, arity);
+            if (m == null) {
+                throw new NoSuchMethodException(clsName + "." + methodName + "/" + arity);
+            }
             m.setAccessible(true);
             hook(m).intercept(chain -> {
                 if (!Prefs.enabled(mPrefs, prefsKey)) {
