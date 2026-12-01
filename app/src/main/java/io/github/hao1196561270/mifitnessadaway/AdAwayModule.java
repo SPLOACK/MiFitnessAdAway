@@ -2688,6 +2688,23 @@ public class AdAwayModule extends XposedModule {
             });
         });
 
+        // 1.5) 3.62 的设备能力检查（10 Pro 很可能被这几项挡住，全部放行）
+        for (String name : new String[]{"isSupportZenMode", "isSupportZenRuleSync", "isSupportZenSyncRom"}) {
+            final String methodName = name;
+            tryHook("ZenModeSyncHelper." + methodName + " (dnd support on)", () -> {
+                Class<?> clazz = Class.forName(
+                        "com.xiaomi.fitness.devicesettings.common.zenmode.ZenModeSyncHelper", false, cl);
+                Method m = clazz.getDeclaredMethod(methodName, Context.class);
+                m.setAccessible(true);
+                hook(m).intercept(chain -> {
+                    if (!dndSync()) {
+                        return chain.proceed();
+                    }
+                    return true;
+                });
+            });
+        }
+
         // 2) 读路径：让 App 认为「勿扰同步」已开启
         tryHook(prefCls + ".isZenModeOpen (dnd sync on)", () -> {
             Class<?> clazz = Class.forName(prefCls, false, cl);
