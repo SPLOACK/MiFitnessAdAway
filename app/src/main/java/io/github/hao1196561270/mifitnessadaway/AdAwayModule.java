@@ -954,6 +954,7 @@ public class AdAwayModule extends XposedModule {
         }
         handledCards.add(key);
         node.setVisibility(View.GONE);
+        disableClickTree(node);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
                 + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
         shiftSiblingsAfter(node);
@@ -965,6 +966,25 @@ public class AdAwayModule extends XposedModule {
             if (!containsNormalText(parent)) {
                 collapseUp(parent, text);
             }
+        }
+    }
+
+    /** 隐藏后禁用点击：节点本身 + 没有正常文案的祖先链（外层透明容器常残留点击监听） */
+    private void disableClickTree(View v) {
+        try {
+            View cur = v;
+            for (int i = 0; i < 5 && cur != null; i++) {
+                cur.setClickable(false);
+                cur.setEnabled(false);
+                cur.setOnClickListener(null);
+                ViewParent p = cur.getParent();
+                cur = (p instanceof View) ? (View) p : null;
+                if (cur != null && containsNormalText(cur)) {
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "disable click failed", t);
         }
     }
 
