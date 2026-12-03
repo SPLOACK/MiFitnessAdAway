@@ -1051,6 +1051,8 @@ public class AdAwayModule extends XposedModule {
                                     hideAqCard(v);
                                     // 睡眠页底部研究/改善卡一并首帧隐藏
                                     hideSleepCards(v);
+                                    // 心率/睡眠页原生「健康问诊」推广卡
+                                    hideConsultCardNative(v);
                                 } catch (Throwable t) {
                                     log(Log.ERROR, TAG, "AqView attach-hide error", t);
                                 }
@@ -1096,6 +1098,53 @@ public class AdAwayModule extends XposedModule {
                 hideAqCard(vg.getChildAt(i));
             }
         }
+    }
+
+    /** 心率/睡眠页原生「健康问诊」推广卡：按文案定位整卡 GONE（原生布局自动重排） */
+    private void hideConsultCardNative(View v) {
+        if (v == null) {
+            return;
+        }
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            String text = cs == null ? "" : cs.toString();
+            if (!text.isEmpty() && text.contains("健康问诊")
+                    && Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
+                    && Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                hideConsultCardByAnchor((View) v);
+            }
+            return;
+        }
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                hideConsultCardNative(vg.getChildAt(i));
+            }
+        }
+    }
+
+    private void hideConsultCardByAnchor(View title) {
+        View card = title;
+        ViewParent p = title.getParent();
+        int levels = 0;
+        while (p instanceof ViewGroup && levels < 8) {
+            ViewGroup pv = (ViewGroup) p;
+            if (pv.getHeight() >= 300) {
+                card = pv;
+                break;
+            }
+            card = pv;
+            p = pv.getParent();
+            levels++;
+        }
+        String key = Integer.toHexString(System.identityHashCode(card));
+        if (handledCards.contains(key)) {
+            return;
+        }
+        handledCards.add(key);
+        card.setVisibility(View.GONE);
+        log(Log.INFO, TAG, "hidden: 健康问诊(原生) (" + card.getClass().getSimpleName()
+                + ", h=" + card.getHeight() + ")");
     }
 
     /**
