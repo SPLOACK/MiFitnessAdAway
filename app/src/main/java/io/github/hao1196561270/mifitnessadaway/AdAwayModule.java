@@ -1002,6 +1002,10 @@ public class AdAwayModule extends XposedModule {
             Method m = clazz.getDeclaredMethod("showCard", List.class, String.class);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
+                log(Log.INFO, TAG, "DIAG showCard called, master="
+                        + Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
+                        + ", consult=" + Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)
+                        + ", arg0=" + chain.getArg(0));
                 if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
                         || !Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
                     return chain.proceed();
@@ -1017,6 +1021,25 @@ public class AdAwayModule extends XposedModule {
                 return null;
             });
         });
+
+        // 诊断：视图构造也记一笔（确认卡片是不是这个组件）
+        for (String ctorSig : new String[]{"<init>(android.content.Context)", "<init>(android.content.Context, android.util.AttributeSet)"}) {
+            final String sig = ctorSig;
+            tryHook("HealthBannerCardSetView." + sig + " (diag)", () -> {
+                Class<?> vc = Class.forName("com.xiaomi.fitness.view.HealthBannerCardSetView", true, cl);
+                java.lang.reflect.Constructor<?> ctor;
+                if (sig.contains("AttributeSet")) {
+                    ctor = vc.getDeclaredConstructor(Context.class, android.util.AttributeSet.class);
+                } else {
+                    ctor = vc.getDeclaredConstructor(Context.class);
+                }
+                ctor.setAccessible(true);
+                hook(ctor).intercept(chain -> {
+                    log(Log.INFO, TAG, "DIAG HealthBannerCardSetView constructed: " + sig);
+                    return chain.proceed();
+                });
+            });
+        }
 
         String clsName = "com.xiaomi.fitness.util.PingAnHealthExtKt";
         tryHook(clsName, () -> {
