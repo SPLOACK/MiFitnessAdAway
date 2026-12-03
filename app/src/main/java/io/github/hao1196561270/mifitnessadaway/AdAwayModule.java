@@ -996,6 +996,28 @@ public class AdAwayModule extends XposedModule {
      * 压力页另有静态兜底内容，见 hookStressConsultCard。
      */
     private void hookPingAnConsult(ClassLoader cl) throws Throwable {
+        // 最终入口：HealthBannerCardSetView.showCard(List, String)
+        tryHook("HealthBannerCardSetView.showCard (consult)", () -> {
+            Class<?> clazz = Class.forName("com.xiaomi.fitness.view.HealthBannerCardSetView", true, cl);
+            Method m = clazz.getDeclaredMethod("showCard", List.class, String.class);
+            m.setAccessible(true);
+            hook(m).intercept(chain -> {
+                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
+                        || !Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                    return chain.proceed();
+                }
+                try {
+                    ((View) chain.getThisObject()).setVisibility(View.GONE);
+                } catch (Throwable t) {
+                    log(Log.ERROR, TAG, "hide HealthBannerCardSetView failed", t);
+                }
+                if (debugLog()) {
+                    log(Log.INFO, TAG, "health consult card hidden (showCard)");
+                }
+                return null;
+            });
+        });
+
         String clsName = "com.xiaomi.fitness.util.PingAnHealthExtKt";
         tryHook(clsName, () -> {
             Class<?> clazz = Class.forName(clsName, true, cl);
