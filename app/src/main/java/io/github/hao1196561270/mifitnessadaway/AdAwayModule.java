@@ -1143,19 +1143,6 @@ public class AdAwayModule extends XposedModule {
                         // 异步兜底
                         scheduleRepeat(roots[idx], 0, "AqView scan error", this::hideAqCard);
                         scheduleRepeat(roots[idx], 0, "consult scan error", this::hideConsultCardNative, 20);
-                        // 视图树 dump（3 秒后一次，帮助定位未知组件）
-                        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                            @Override
-                            public void run() {
-                                try {
-                                    log(Log.INFO, TAG, "TREE ==== begin " + roots[idx].getClass().getSimpleName());
-                                    dumpViewTree(roots[idx], 0);
-                                    log(Log.INFO, TAG, "TREE ==== end");
-                                } catch (Throwable t) {
-                                    log(Log.ERROR, TAG, "tree dump failed", t);
-                                }
-                            }
-                        }, 3000);
                         // 诊断：3 秒后 dump 视图树，找问诊卡真实类名
                         final View dumpRoot = roots[idx];
                         new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
@@ -1202,31 +1189,6 @@ public class AdAwayModule extends XposedModule {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 hideAqCard(vg.getChildAt(i));
-            }
-        }
-    }
-
-    private void dumpViewTree(View v, int depth) {
-        if (v == null || depth > 40) {
-            return;
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < depth; i++) {
-            sb.append("  ");
-        }
-        sb.append(v.getClass().getName());
-        if (v instanceof TextView) {
-            CharSequence cs = ((TextView) v).getText();
-            if (cs != null && cs.length() > 0) {
-                sb.append(" text='").append(cs.toString().replace('\n', ' ')).append("'");
-            }
-        }
-        sb.append(" h=").append(v.getHeight());
-        log(Log.INFO, TAG, "TREE " + sb);
-        if (v instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                dumpViewTree(vg.getChildAt(i), depth + 1);
             }
         }
     }
