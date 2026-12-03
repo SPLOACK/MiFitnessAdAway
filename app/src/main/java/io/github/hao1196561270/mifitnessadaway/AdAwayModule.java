@@ -1029,7 +1029,9 @@ public class AdAwayModule extends XposedModule {
     private void hookAqViewHide(ClassLoader cl) throws Throwable {
         String[] hosts = new String[]{
                 "com.xiaomi.fitness.health.sleep.ui.SleepDayItemFragment",
-                "com.xiaomi.fitness.health.hrm.HrmDayItemFragment"};
+                "com.xiaomi.fitness.health.hrm.HrmDayItemFragment",
+                "com.xiaomi.fitness.health.hrm.HrmDayWeekMonthFragment",
+                "com.xiaomi.fitness.health.sleep.ui.SleepDayWeekMonthFragment"};
         View[] roots = new View[hosts.length];
         for (int i = 0; i < hosts.length; i++) {
             final int idx = i;
@@ -1064,6 +1066,7 @@ public class AdAwayModule extends XposedModule {
                         });
                         // 异步兜底
                         scheduleRepeat(roots[idx], 0, "AqView scan error", this::hideAqCard);
+                        scheduleRepeat(roots[idx], 0, "consult scan error", this::hideConsultCardNative, 20);
                     }
                     return result;
                 });
