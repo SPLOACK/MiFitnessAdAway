@@ -369,7 +369,17 @@ public class AdAwayModule extends XposedModule {
             for (String name : getters) {
                 final String methodName = name;
                 tryHook("MineV4ViewModel." + methodName + " (empty LiveData)", () -> {
-                    Method m = clazz.getDeclaredMethod(methodName);
+                    Method m = null;
+                    for (Method cand : clazz.getDeclaredMethods()) {
+                        if (cand.getName().equals(methodName) && cand.getParameterCount() == 0
+                                && cand.getReturnType().getName().endsWith("MutableLiveData")) {
+                            m = cand;
+                            break;
+                        }
+                    }
+                    if (m == null) {
+                        throw new NoSuchMethodException(methodName + " (MutableLiveData)");
+                    }
                     m.setAccessible(true);
                     hook(m).intercept(chain -> {
                         if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)) {
@@ -385,11 +395,23 @@ public class AdAwayModule extends XposedModule {
         });
     }
 
+    /** 按「方法名 + 参数个数」找方法：目标 App 的 R8 重打包会让 kotlin Continuation 等类名对不上，
+     *  精确参数类型匹配会 NoSuchMethodException（实机日志 [class w]），故改为名字+个数匹配。 */
+    private static Method findMethodByArity(Class<?> clazz, String name, int arity)
+            throws NoSuchMethodException {
+        for (Method m : clazz.getDeclaredMethods()) {
+            if (m.getName().equals(name) && m.getParameterCount() == arity) {
+                return m;
+            }
+        }
+        throw new NoSuchMethodException(clazz.getName() + "." + name + "/" + arity);
+    }
+
     private void hookSuspendReturnNull(ClassLoader cl, String clsName, String methodName,
                                        String prefsKey, Class<?>... paramTypes) throws Throwable {
         tryHook(clsName + "." + methodName, () -> {
             Class<?> clazz = Class.forName(clsName, true, cl);
-            Method m = clazz.getDeclaredMethod(methodName, paramTypes);
+            Method m = findMethodByArity(clazz, methodName, paramTypes.length);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
                 if (!Prefs.enabled(mPrefs, prefsKey)) {
@@ -896,7 +918,7 @@ public class AdAwayModule extends XposedModule {
         String[] hosts = new String[]{
                 "com.xiaomi.fitness.health.sleep.ui.SleepDayItemFragment",
                 "com.xiaomi.fitness.health.hrm.HrmDayItemFragment",
-                "com.xiaomi.fitness.health.spo2.Spo2DayItemFragment"};
+                "com.xiaomi.fitness.health.spo2.Spo2BaseDayWeekMonthFragment"};
         View[] roots = new View[hosts.length];
         for (int i = 0; i < hosts.length; i++) {
             final int idx = i;
@@ -918,9 +940,13 @@ public class AdAwayModule extends XposedModule {
                                     hideAqCard(v);
                                     // 睡眠页底部研究/改善卡一并首帧隐藏
                                     hideSleepCards(v);
-                                    // 心率/血氧页：健康问诊卡 + 蚂蚁阿福卡（按文案整卡移除）
+                                    // 心率/血氧页：健康问诊卡 + 蚂蚁阿福卡（按文案整卡移除，不留白）
                                     hideHrConsultCard(v);
                                     hideHrAqCard(v);
+                                    if (debugLog()) {
+                                        log(Log.INFO, TAG, "health root attached: "
+                                                + v.getClass().getSimpleName());
+                                    }
                                 } catch (Throwable t) {
                                     log(Log.ERROR, TAG, "AqView attach-hide error", t);
                                 }
@@ -1180,6 +1206,8 @@ public class AdAwayModule extends XposedModule {
                                 this::hideStressConsultRoot, 20);
                         scheduleRepeat(root, 0, "sleep research scan error",
                                 this::hideSleepResearchCard, 20);
+                        scheduleRepeat(root, 0, "hr consult scan error", this::hideHrConsultCard, 20);
+                        scheduleRepeat(root, 0, "hr aq scan error", this::hideHrAqCard, 20);
                     }
                 } catch (Throwable t) {
                     log(Log.ERROR, TAG, "weight plan root failed", t);
@@ -2364,7 +2392,7 @@ public class AdAwayModule extends XposedModule {
             Class<?> data = Class.forName(
                     "com.xiaomi.fitness.membership.export.data.VipExpiredFaceData", true, cl);
             Class<?> fn0 = Class.forName("kotlin.jvm.functions.Function0", true, cl);
-            Method m = clazz.getDeclaredMethod("showMembershipExpiredFaceDialog", fa, data, fn0);
+            Method m = findMethodByArity(clazz, "showMembershipExpiredFaceDialog", 3);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
                 if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_VIP_POPUP)) {
