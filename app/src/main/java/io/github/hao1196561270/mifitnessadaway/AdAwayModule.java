@@ -198,7 +198,6 @@ public class AdAwayModule extends XposedModule {
             hookPingAnConsult(cl);
             // 睡/心率页顶部「蚂蚁阿福 AI 解读」卡无数据接口，视图层隐藏（Q6-B）
             hookAqViewHide(cl);
-        hookAllFragments(cl);
             // 压力页问诊卡见 hookWeightPlanCard（RN 宿主统一扫描，备注看那）
         }
         // 睡眠页底部研究/改善运营卡（Q1-A 开关，Q2-A 视图层精准法）
@@ -1009,6 +1008,47 @@ public class AdAwayModule extends XposedModule {
      * 压力页另有静态兜底内容，见 hookStressConsultCard。
      */
     private void hookPingAnConsult(ClassLoader cl) throws Throwable {
+        // 问诊卡组件：任何构造器被调用 → GONE + 自身高度压 0 + 断点击（不碰祖先）
+        tryHook("HealthBannerCardSetView.<init> (all, safe gone)", () -> {
+            Class<?> vc = Class.forName("com.xiaomi.fitness.view.HealthBannerCardSetView", true, cl);
+            for (java.lang.reflect.Constructor<?> ctor : vc.getDeclaredConstructors()) {
+                final java.lang.reflect.Constructor<?> c = ctor;
+                c.setAccessible(true);
+                hook(c).intercept(chain -> {
+                    Object result = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self instanceof View) {
+                            final View v = (View) self;
+                            v.setVisibility(View.GONE);
+                            v.setClickable(false);
+                            try {
+                                ViewGroup.LayoutParams lp = v.getLayoutParams();
+                                if (lp != null) {
+                                    lp.height = 0;
+                                    if (lp instanceof ViewGroup.MarginLayoutParams) {
+                                        ((ViewGroup.MarginLayoutParams) lp).topMargin = 0;
+                                        ((ViewGroup.MarginLayoutParams) lp).bottomMargin = 0;
+                                    }
+                                    v.setLayoutParams(lp);
+                                }
+                            } catch (Throwable ignored) {
+                            }
+                            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    safeCollapseParent(v);
+                                }
+                            }, 600);
+                        }
+                    } catch (Throwable t) {
+                        log(Log.ERROR, TAG, "safe hide consult card failed", t);
+                    }
+                    return result;
+                });
+            }
+        });
+
         // 最终入口：HealthBannerCardSetView.showCard(List, String)
         tryHook("HealthBannerCardSetView.showCard (consult)", () -> {
             Class<?> clazz = Class.forName("com.xiaomi.fitness.view.HealthBannerCardSetView", true, cl);
@@ -1034,33 +1074,52 @@ public class AdAwayModule extends XposedModule {
             });
         });
 
-        // HealthBannerCardSetView：任何构造器被调用就记日志并立即 GONE（Kotlin 默认参数会走合成构造器）
-        tryHook("HealthBannerCardSetView.<init> (all, gone)", () -> {
-            Class<?> vc = Class.forName("com.xiaomi.fitness.view.HealthBannerCardSetView", true, cl);
-            for (java.lang.reflect.Constructor<?> ctor : vc.getDeclaredConstructors()) {
-                final java.lang.reflect.Constructor<?> c = ctor;
-                c.setAccessible(true);
-                hook(c).intercept(chain -> {
-                    Object result = chain.proceed();
-                    try {
-                        Object self = chain.getThisObject();
-                        if (self instanceof View) {
-                            final View v = (View) self;
-                            v.setVisibility(View.GONE);
-                            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                                @Override
-                                public void run() {
-                                    collapseAncestors(v);
-                                }
-                            }, 600);
-                        }
-                        log(Log.INFO, TAG, "DIAG HealthBannerCardSetView constructed & GONE");
-                    } catch (Throwable t) {
-                        log(Log.ERROR, TAG, "hide HealthBannerCardSetView failed", t);
-                    }
-                    return result;
+        // 诊断：视图构造也记一笔（确认卡片是不是这个组件）
+        for (String ctorSig : new String[]{"<init>(android.content.Context)", "<init>(android.content.Context, android.util.AttributeSet)"}) {
+            final String sig = ctorSig;
+            tryHook("HealthBannerCardSetView." + sig + " (diag)", () -> {
+                Class<?> vc = Class.forName("com.xiaomi.fitness.view.HealthBannerCardSetView", true, cl);
+                java.lang.reflect.Constructor<?> ctor;
+                if (sig.contains("AttributeSet")) {
+                    ctor = vc.getDeclaredConstructor(Context.class, android.util.AttributeSet.class);
+                } else {
+                    ctor = vc.getDeclaredConstructor(Context.class);
+                }
+                ctor.setAccessible(true);
+                hook(ctor).intercept(chain -> {
+                    log(Log.INFO, TAG, "DIAG HealthBannerCardSetView constructed: " + sig);
+                    return chain.proceed();
                 });
+            });
+        }
+
+        // 数据层：问诊卡模型列表直接返回空（不依赖视图类名）
+        tryHook("PingAnHealthExtKt.getPingAnHealthCardOnlyModelList (empty)", () -> {
+            Class<?> clazz = Class.forName("com.xiaomi.fitness.util.PingAnHealthExtKt", true, cl);
+            Method m = clazz.getDeclaredMethod(
+                    "getPingAnHealthCardOnlyModelList", int.class, String.class);
+            m.setAccessible(true);
+            hook(m).intercept(chain -> {
+                if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                return chain.proceed();
             }
+                if (debugLog()) {
+                    log(Log.INFO, TAG, "consult card models emptied");
+                }
+                return Collections.emptyList();
+            });
+        });
+        tryHook("PingAnHealthExtKt.getHealthVisitDoctorAndSleepBreathTemporaryStopCardModelList (empty)", () -> {
+            Class<?> clazz = Class.forName("com.xiaomi.fitness.util.PingAnHealthExtKt", true, cl);
+            Method m = clazz.getDeclaredMethod(
+                    "getHealthVisitDoctorAndSleepBreathTemporaryStopCardModelList", int.class);
+            m.setAccessible(true);
+            hook(m).intercept(chain -> {
+                if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                return chain.proceed();
+            }
+                return Collections.emptyList();
+            });
         });
 
         String clsName = "com.xiaomi.fitness.util.PingAnHealthExtKt";
@@ -1092,41 +1151,6 @@ public class AdAwayModule extends XposedModule {
      * - attach 时同步扫描（视图已存在但尚未 measure/draw → 第一帧即不可见，零闪现）；
      * - 保留 800ms 轮询兜底（防异步重建/后续 visible）。
      */
-    /** 通用兜底：所有 Fragment 的 performViewCreated 都经过这里，按包名过滤健康页 */
-    private void hookAllFragments(ClassLoader cl) throws Throwable {
-        if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-            return;
-        }
-        tryHook("Fragment.performViewCreated (health pages)", () -> {
-            Class<?> fragCls = Class.forName("androidx.fragment.app.Fragment", true, cl);
-            Method m = fragCls.getDeclaredMethod("performViewCreated");
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                Object result = chain.proceed();
-                try {
-                    Object self = chain.getThisObject();
-                    if (self == null) {
-                        return result;
-                    }
-                    String cn = self.getClass().getName();
-                    if (cn.contains("androidx.") || cn.contains("android.")) {
-                        return result;
-                    }
-                    View v = (View) self.getClass().getMethod("getView").invoke(self);
-                    if (v == null) {
-                        return result;
-                    }
-                    scheduleRepeat(v, 0, "AqView scan error", this::hideAqCard);
-                    scheduleRepeat(v, 0, "consult scan error", this::hideConsultCardNative, 20);
-                    scheduleTreeDump(v);
-                } catch (Throwable t) {
-                    log(Log.ERROR, TAG, "fragment scan error", t);
-                }
-                return result;
-            });
-        });
-    }
-
     private void hookAqViewHide(ClassLoader cl) throws Throwable {
         String[] hosts = new String[]{
                 "com.xiaomi.fitness.health.sleep.ui.SleepDayItemFragment",
@@ -1169,7 +1193,19 @@ public class AdAwayModule extends XposedModule {
                         scheduleRepeat(roots[idx], 0, "AqView scan error", this::hideAqCard);
                         scheduleRepeat(roots[idx], 0, "consult scan error", this::hideConsultCardNative, 20);
                         // 诊断：3 秒后 dump 视图树，找问诊卡真实类名
-                        scheduleTreeDump(roots[idx]);
+                        final View dumpRoot = roots[idx];
+                        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                            @Override
+                            public void run() {
+                                try {
+                                    log(Log.INFO, TAG, "TREE ==== begin " + dumpRoot.getClass().getSimpleName());
+                                    dumpViewTree(dumpRoot, 0);
+                                    log(Log.INFO, TAG, "TREE ==== end");
+                                } catch (Throwable t) {
+                                    log(Log.ERROR, TAG, "tree dump failed", t);
+                                }
+                            }
+                        }, 3000);
                     }
                     return result;
                 });
@@ -1183,6 +1219,25 @@ public class AdAwayModule extends XposedModule {
     private void hideAqCard(View v) {
         if (v == null) {
             return;
+        }
+        // 阿福卡：按文案定位（3.59.1 的 aqContainer id 已不存在）
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            String text = cs == null ? "" : cs.toString();
+            if (text.contains("蚂蚁阿福") || text.contains("阿福AI")) {
+                View card = v;
+                ViewParent p = v.getParent();
+                for (int lv = 0; lv < 6 && p instanceof ViewGroup; lv++) {
+                    ViewGroup pv = (ViewGroup) p;
+                    card = pv;
+                    if (pv.getHeight() >= 250) {
+                        break;
+                    }
+                    p = pv.getParent();
+                }
+                hideCardSafely(card, "阿福卡");
+                return;
+            }
         }
         if (v.getResources() != null && mAqContainerResId == 0) {
             mAqContainerResId = v.getResources().getIdentifier("aqContainer", "id", v.getContext().getPackageName());
@@ -1206,62 +1261,58 @@ public class AdAwayModule extends XposedModule {
         }
     }
 
-    /** 视图已 GONE 后，把没有其他可见内容的外层容器高度压成 0 并断开点击（消除空白与误触） */
-    private void collapseAncestors(View v) {
-        View cur = v;
-        for (int i = 0; i < 6 && cur != null; i++) {
-            ViewParent p = cur.getParent();
-            if (!(p instanceof ViewGroup)) {
-                break;
-            }
-            ViewGroup parent = (ViewGroup) p;
-            boolean hasVisible = false;
-            for (int j = 0; j < parent.getChildCount(); j++) {
-                View c = parent.getChildAt(j);
-                if (c != cur && c.getVisibility() == View.VISIBLE && c.getHeight() > 0) {
-                    hasVisible = true;
-                    break;
-                }
-            }
-            if (hasVisible) {
-                break;
-            }
-            try {
-                ViewGroup.LayoutParams lp = parent.getLayoutParams();
-                if (lp != null) {
-                    lp.height = 0;
-                    parent.setLayoutParams(lp);
-                }
-                parent.setVisibility(View.GONE);
-                parent.setClickable(false);
-                parent.setEnabled(false);
-                parent.setOnClickListener(null);
-            } catch (Throwable t) {
-                log(Log.ERROR, TAG, "collapse ancestor failed", t);
-                break;
-            }
-            cur = parent;
-        }
-    }
-
-    private void scheduleTreeDump(final View root) {
-        if (root == null) {
+    /** 隐藏一张卡：GONE + 自身高度/边距压 0 + 断点击；父容器仅在单子时收拢 */
+    private void hideCardSafely(View card, String label) {
+        if (card == null) {
             return;
         }
-        for (final long delay : new long[]{3000L, 10000L}) {
-            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        log(Log.INFO, TAG, "TREE ==== begin " + root.getClass().getSimpleName()
-                                + " @" + delay);
-                        dumpViewTree(root, 0);
-                        log(Log.INFO, TAG, "TREE ==== end @" + delay);
-                    } catch (Throwable t) {
-                        log(Log.ERROR, TAG, "tree dump failed", t);
-                    }
+        String key = Integer.toHexString(System.identityHashCode(card));
+        if (handledCards.contains(key)) {
+            return;
+        }
+        handledCards.add(key);
+        card.setVisibility(View.GONE);
+        card.setClickable(false);
+        card.setEnabled(false);
+        card.setOnClickListener(null);
+        try {
+            ViewGroup.LayoutParams lp = card.getLayoutParams();
+            if (lp != null) {
+                lp.height = 0;
+                if (lp instanceof ViewGroup.MarginLayoutParams) {
+                    ((ViewGroup.MarginLayoutParams) lp).topMargin = 0;
+                    ((ViewGroup.MarginLayoutParams) lp).bottomMargin = 0;
                 }
-            }, delay);
+                card.setLayoutParams(lp);
+            }
+        } catch (Throwable ignored) {
+        }
+        log(Log.INFO, TAG, "hidden: " + label + " (safe)");
+        safeCollapseParent(card);
+    }
+
+    /** 只在父容器仅有一个子视图（就是这张卡）时，把父容器压 0；否则什么都不做 */
+    private void safeCollapseParent(View v) {
+        try {
+            ViewParent p = v.getParent();
+            if (!(p instanceof ViewGroup)) {
+                return;
+            }
+            ViewGroup parent = (ViewGroup) p;
+            if (parent.getChildCount() != 1) {
+                return;
+            }
+            ViewGroup.LayoutParams lp = parent.getLayoutParams();
+            if (lp != null) {
+                lp.height = 0;
+                parent.setLayoutParams(lp);
+            }
+            parent.setClickable(false);
+            parent.setEnabled(false);
+            parent.setOnClickListener(null);
+            log(Log.INFO, TAG, "consult card space collapsed");
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "safe collapse failed", t);
         }
     }
 
