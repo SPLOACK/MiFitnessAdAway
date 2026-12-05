@@ -179,9 +179,9 @@ public class AdAwayModule extends XposedModule {
             hookMineDoctor(cl);
         }
         // RN「我的」页视图树扫描兜底（VIP 卡/问诊卡为 JS 渲染，数据层不可达时隐藏文本节点）
-        // if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
-        //     hookMineFragmentV4ViewScan(cl);
-        // }
+        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
+            hookMineFragmentV4ViewScan(cl);
+        }
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_SPORT_BANNER)) {
             hookSportBanner(cl);
         }
@@ -729,6 +729,7 @@ public class AdAwayModule extends XposedModule {
         }
         handledCards.add(key);
         node.setVisibility(View.GONE);
+        disableClickTree(node);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
                 + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
         shiftSiblingsAfter(node);
@@ -790,6 +791,17 @@ public class AdAwayModule extends XposedModule {
                 }
                 if (after && child.getVisibility() != View.GONE) {
                     child.setTranslationY(child.getTranslationY() - h);
+                    // 同步压缩 topMargin：只做 translationY 的话 RN 布局空间还在，会留白
+                    try {
+                        ViewGroup.LayoutParams lp = child.getLayoutParams();
+                        if (lp instanceof ViewGroup.MarginLayoutParams) {
+                            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
+                            mlp.topMargin -= h;
+                            child.setLayoutParams(mlp);
+                        }
+                    } catch (Throwable ignored) {
+                        // ignore
+                    }
                     if (debugLog()) {
                         log(Log.INFO, TAG, "shifted up by " + h + ": " + child.getClass().getSimpleName());
                     }
@@ -797,6 +809,25 @@ public class AdAwayModule extends XposedModule {
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "shiftSiblingsAfter error", t);
+        }
+    }
+
+    /** 隐藏后禁用点击：节点本身 + 没有正常文案的祖先链（外层透明容器常残留点击监听） */
+    private void disableClickTree(View v) {
+        try {
+            View cur = v;
+            for (int i = 0; i < 5 && cur != null; i++) {
+                cur.setClickable(false);
+                cur.setEnabled(false);
+                cur.setOnClickListener(null);
+                ViewParent p = cur.getParent();
+                cur = (p instanceof View) ? (View) p : null;
+                if (cur != null && containsNormalText(cur)) {
+                    break;
+                }
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "disable click failed", t);
         }
     }
 
