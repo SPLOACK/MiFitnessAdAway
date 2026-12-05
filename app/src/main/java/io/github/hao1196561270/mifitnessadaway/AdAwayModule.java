@@ -227,95 +227,9 @@ public class AdAwayModule extends XposedModule {
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_VIP_POPUP)) {
             hookVipPopup(cl);
         }
-        // 问诊页 Activity：点中空白/误触也进不去（打开即 finish）
-        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-            hookConsultActivity(cl);
-        }
-
-        // 网络层：拦截推广/问诊卡片接口（数据不进来 → RN 不会渲染卡片）
-        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
-                || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)
-                || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-            hookOkhttpPromo(cl);
-        }
-
-        // 启动时清理 RN AsyncStorage 里的推广缓存（不清理的话"数据没了卡片还在"）
-        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
-                || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)
-                || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-            cleanRnStorage();
-        }
-
         // 手环/手机勿扰同步（独立开关，默认关；按约定不受总开关约束）
         if (dndSync()) {
             hookDndSync(cl);
-        }
-    }
-
-    /** 问诊相关页面：打开即关闭（拦截误触进问诊） */
-    private void hookConsultActivity(ClassLoader cl) {
-        String[] acts = new String[]{
-                "com.xiaomi.fitness.health.pingan.PinganHealthCareWebViewActivity"};
-        for (String act : acts) {
-            tryHook(act + ".onCreate (consult page block)", () -> {
-                Class<?> cls = Class.forName(act, true, cl);
-                Method m = findMethodByArity(cls, "onCreate", 1);
-                m.setAccessible(true);
-                hook(m).intercept(chain -> {
-                    Object result = chain.proceed();
-                    if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                        try {
-                            ((android.app.Activity) chain.getThisObject()).finish();
-                            log(Log.INFO, TAG, "consult activity auto-finished");
-                        } catch (Throwable ignored) {
-                            // ignore
-                        }
-                    }
-                    return result;
-                });
-            });
-        }
-    }
-
-    /** 清理 RN AsyncStorage（databases/RKStorage 的 catalystLocalStorage 表）里的推广缓存 */
-    private void cleanRnStorage() {
-        try {
-            Context ctx = targetContext();
-            if (ctx == null) {
-                return;
-            }
-            File db = ctx.getDatabasePath("RKStorage");
-            if (db == null || !db.exists() || db.length() <= 0) {
-                return;
-            }
-            android.database.sqlite.SQLiteDatabase sql = null;
-            try {
-                sql = android.database.sqlite.SQLiteDatabase.openDatabase(
-                        db.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
-            } catch (Throwable t) {
-                if (debugLog()) {
-                    log(Log.INFO, TAG, "RN storage busy, skip: " + t.getMessage());
-                }
-                return;
-            }
-            String[] likes = new String[]{
-                    "%member%", "%vip%", "%doctor%", "%banner%",
-                    "%consult%", "%promotion%", "%pingan%"};
-            int total = 0;
-            for (String like : likes) {
-                try {
-                    total += sql.delete("catalystLocalStorage", "key LIKE ?", new String[]{like});
-                } catch (Throwable ignored) {
-                    // 单条失败不影响其它
-                }
-            }
-            try {
-                sql.close();
-            } catch (Throwable ignored) {
-            }
-            log(Log.INFO, TAG, "RN storage cleaned, rows=" + total);
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "RN storage clean failed", t);
         }
     }
 
@@ -455,17 +369,7 @@ public class AdAwayModule extends XposedModule {
             for (String name : getters) {
                 final String methodName = name;
                 tryHook("MineV4ViewModel." + methodName + " (empty LiveData)", () -> {
-                    Method m = null;
-                    for (Method cand : clazz.getDeclaredMethods()) {
-                        if (cand.getName().equals(methodName) && cand.getParameterCount() == 0
-                                && cand.getReturnType().getName().endsWith("MutableLiveData")) {
-                            m = cand;
-                            break;
-                        }
-                    }
-                    if (m == null) {
-                        throw new NoSuchMethodException(methodName + " (MutableLiveData)");
-                    }
+                    Method m = clazz.getDeclaredMethod(methodName);
                     m.setAccessible(true);
                     hook(m).intercept(chain -> {
                         if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)) {
@@ -481,23 +385,11 @@ public class AdAwayModule extends XposedModule {
         });
     }
 
-    /** 按「方法名 + 参数个数」找方法：目标 App 的 R8 重打包会让 kotlin Continuation 等类名对不上，
-     *  精确参数类型匹配会 NoSuchMethodException（实机日志 [class w]），故改为名字+个数匹配。 */
-    private static Method findMethodByArity(Class<?> clazz, String name, int arity)
-            throws NoSuchMethodException {
-        for (Method m : clazz.getDeclaredMethods()) {
-            if (m.getName().equals(name) && m.getParameterCount() == arity) {
-                return m;
-            }
-        }
-        throw new NoSuchMethodException(clazz.getName() + "." + name + "/" + arity);
-    }
-
     private void hookSuspendReturnNull(ClassLoader cl, String clsName, String methodName,
                                        String prefsKey, Class<?>... paramTypes) throws Throwable {
         tryHook(clsName + "." + methodName, () -> {
             Class<?> clazz = Class.forName(clsName, true, cl);
-            Method m = findMethodByArity(clazz, methodName, paramTypes.length);
+            Method m = clazz.getDeclaredMethod(methodName, paramTypes);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
                 if (!Prefs.enabled(mPrefs, prefsKey)) {
@@ -600,6 +492,7 @@ public class AdAwayModule extends XposedModule {
                 final View root = (View) chain.getArg(0);
                 if (root != null) {
                     scheduleRepeat(root, 0, "view scan error", this::scanAndHideInternal);
+                    scheduleRepeat(root, 0, "shift reapply error", vv -> reapplyAllShifts());
                 }
                 // 表盘导出备份触发：开"我的"页即扫一次缓存（schedule 内自带开关门控）
                 scheduleExportScan();
@@ -636,8 +529,12 @@ public class AdAwayModule extends XposedModule {
     /** aqContainer 资源 id（首次扫描时按包名解析，避免异常） */
     private int mAqContainerResId;
 
-    /** 已被我们隐藏的视图 -> 隐藏前高度（GONE 后 getHeight() 为 0，位移计算要用） */
+    /** 已被我们隐藏的视图 -> 隐藏前高度（GONE 后 getHeight()=0，收空白必须用记录值） */
     private final java.util.Map<String, Integer> mHiddenHeights = new java.util.HashMap<>();
+
+    /** 已隐藏视图的弱引用（每轮重算位移用） */
+    private final java.util.Map<String, java.lang.ref.WeakReference<View>> mHiddenViews =
+            new java.util.HashMap<>();
 
     /**
      * 运动页锚点策略：找到「训练指标」文本，其所在行之后的所有兄弟（运动团/活动推荐
@@ -816,19 +713,19 @@ public class AdAwayModule extends XposedModule {
             // 还没测量完：不记账，下一轮扫描再处理，避免"记账了但平移 0"的永久留白
             return;
         }
+        mHiddenHeights.put(key, h);
         handledCards.add(key);
+        mHiddenViews.put(key, new java.lang.ref.WeakReference<>(node));
         node.setVisibility(View.GONE);
-        disableClickTree(node);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
                 + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
-        shiftSiblingsIfRn(node);
+        shiftSiblingsAbsolute(node);
 
         ViewParent p = node.getParent();
         if (p instanceof ViewGroup) {
             ViewGroup parent = (ViewGroup) p;
             // 父容器已无正常文案 → 继续上卷（整卡移除）
-            // 原生树不往上卷：GONE 后系统自动重排，上卷反而挤乱同页卡片（v5 的教训）
-            if (!containsNormalText(parent) && (isReactTree(node) || isReactTree(parent))) {
+            if (!containsNormalText(parent)) {
                 collapseUp(parent, text);
             }
         }
@@ -857,23 +754,53 @@ public class AdAwayModule extends XposedModule {
         return false;
     }
 
-        /** 是否 RN 渲染树（React/YRN 容器） */
-    private boolean isReactTree(View v) {
-        if (v == null) {
-            return false;
+        /** 每轮把所有已隐藏视图的位移按绝对位置重算（RN 重新渲染会重置 translationY） */
+    private void reapplyAllShifts() {
+        try {
+            java.util.List<String> keys = new java.util.ArrayList<>(mHiddenViews.keySet());
+            for (String key : keys) {
+                java.lang.ref.WeakReference<View> ref = mHiddenViews.get(key);
+                View v = ref == null ? null : ref.get();
+                if (v == null || v.getParent() == null) {
+                    mHiddenViews.remove(key);
+                    mHiddenHeights.remove(key);
+                    continue;
+                }
+                shiftSiblingsAbsolute(v);
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "reapply shifts failed", t);
         }
-        String n = v.getClass().getName();
-        return n.contains("React") || n.contains("YRN");
     }
 
-    /** 只有 RN 树才手动上移/压缩；原生布局 GONE 后系统自动重排 */
-    private void shiftSiblingsIfRn(View goneView) {
-        if (goneView == null) {
-            return;
-        }
-        ViewParent p = goneView.getParent();
-        if (isReactTree(goneView) || (p instanceof View && isReactTree((View) p))) {
-            shiftSiblingsAfter(goneView);
+    /** 绝对位移：可见兄弟的 translationY = -(其上方被隐藏兄弟的总高度)，可重复调用不累加 */
+    private void shiftSiblingsAbsolute(View goneView) {
+        try {
+            ViewParent p = goneView.getParent();
+            if (!(p instanceof ViewGroup)) {
+                return;
+            }
+            ViewGroup vg = (ViewGroup) p;
+            int dead = 0;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                View child = vg.getChildAt(i);
+                if (child.getVisibility() == View.GONE) {
+                    String ck = Integer.toHexString(System.identityHashCode(child));
+                    Integer recorded = mHiddenHeights.get(ck);
+                    if (recorded != null) {
+                        dead += recorded;
+                    } else if (handledCards.contains(ck)) {
+                        dead += child.getHeight();
+                    }
+                    continue;
+                }
+                int want = -dead;
+                if (child.getTranslationY() != want) {
+                    child.setTranslationY(want);
+                }
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "shiftSiblingsAbsolute failed", t);
         }
     }
 
@@ -885,51 +812,29 @@ public class AdAwayModule extends XposedModule {
                 return;
             }
             ViewGroup vg = (ViewGroup) p;
-            int dead = 0;
+            int h = goneView.getHeight();
+            if (h <= 0) {
+                h = goneView.getMeasuredHeight();
+            }
+            if (h <= 0) {
+                return;
+            }
+            boolean after = false;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 View child = vg.getChildAt(i);
-                String ck = Integer.toHexString(System.identityHashCode(child));
-                Integer hiddenH = mHiddenHeights.get(ck);
-                if (child.getVisibility() == View.GONE && hiddenH != null) {
-                    dead += hiddenH;
+                if (child == goneView) {
+                    after = true;
                     continue;
                 }
-                if (child.getVisibility() != View.GONE && dead > 0) {
-                    int want = -dead;
-                    if (child.getTranslationY() != want) {
-                        child.setTranslationY(want);
-                    }
-                } else if (child.getVisibility() != View.GONE) {
-                    // 没有死区时把位移归零（避免旧位移残留）
-                    if (child.getTranslationY() != 0) {
-                        child.setTranslationY(0);
+                if (after && child.getVisibility() != View.GONE) {
+                    child.setTranslationY(child.getTranslationY() - h);
+                    if (debugLog()) {
+                        log(Log.INFO, TAG, "shifted up by " + h + ": " + child.getClass().getSimpleName());
                     }
                 }
-            }
-            if (debugLog()) {
-                log(Log.INFO, TAG, "shift recomputed, dead=" + dead);
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "shiftSiblingsAfter error", t);
-        }
-    }
-
-    /** 隐藏后禁用点击：节点本身 + 没有正常文案的祖先链（外层透明容器常残留点击监听） */
-    private void disableClickTree(View v) {
-        try {
-            View cur = v;
-            for (int i = 0; i < 5 && cur != null; i++) {
-                cur.setClickable(false);
-                cur.setEnabled(false);
-                cur.setOnClickListener(null);
-                ViewParent p = cur.getParent();
-                cur = (p instanceof View) ? (View) p : null;
-                if (cur != null && containsNormalText(cur)) {
-                    break;
-                }
-            }
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "disable click failed", t);
         }
     }
 
@@ -1050,8 +955,7 @@ public class AdAwayModule extends XposedModule {
     private void hookAqViewHide(ClassLoader cl) throws Throwable {
         String[] hosts = new String[]{
                 "com.xiaomi.fitness.health.sleep.ui.SleepDayItemFragment",
-                "com.xiaomi.fitness.health.hrm.HrmDayItemFragment",
-                "com.xiaomi.fitness.health.spo2.Spo2BaseDayWeekMonthFragment"};
+                "com.xiaomi.fitness.health.hrm.HrmDayItemFragment"};
         View[] roots = new View[hosts.length];
         for (int i = 0; i < hosts.length; i++) {
             final int idx = i;
@@ -1073,13 +977,6 @@ public class AdAwayModule extends XposedModule {
                                     hideAqCard(v);
                                     // 睡眠页底部研究/改善卡一并首帧隐藏
                                     hideSleepCards(v);
-                                    // 心率/血氧页：健康问诊卡 + 蚂蚁阿福卡（按文案整卡移除，不留白）
-                                    hideHrConsultCard(v);
-                                    hideHrAqCard(v);
-                                    if (debugLog()) {
-                                        log(Log.INFO, TAG, "health root attached: "
-                                                + v.getClass().getSimpleName());
-                                    }
                                 } catch (Throwable t) {
                                     log(Log.ERROR, TAG, "AqView attach-hide error", t);
                                 }
@@ -1093,6 +990,7 @@ public class AdAwayModule extends XposedModule {
                         scheduleRepeat(roots[idx], 0, "AqView scan error", this::hideAqCard);
                         scheduleRepeat(roots[idx], 0, "hr consult scan error", this::hideHrConsultCard, 20);
                         scheduleRepeat(roots[idx], 0, "hr aq scan error", this::hideHrAqCard, 20);
+                        scheduleRepeat(roots[idx], 0, "shift reapply error", vv -> reapplyAllShifts(), 20);
                     }
                     return result;
                 });
@@ -1129,7 +1027,7 @@ public class AdAwayModule extends XposedModule {
         }
     }
 
-    /** 心率/血氧页「健康问诊」推广卡：标题「健康问诊」+ 卡内「会员免费」定位整卡移除（不留白） */
+    /** 心率/血氧页「健康问诊」推广卡：标题 + 卡内「会员免费」定位整卡移除 */
     private void hideHrConsultCard(View v) {
         if (v == null) {
             return;
@@ -1141,7 +1039,7 @@ public class AdAwayModule extends XposedModule {
                     && Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
                 hideWholeCardByMarker(v, "健康问诊", "会员免费");
             }
-            return; // TextView 无子视图
+            return;
         }
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
@@ -1151,7 +1049,7 @@ public class AdAwayModule extends XposedModule {
         }
     }
 
-    /** 心率页「蚂蚁阿福 AI 解读」卡：标题「蚂蚁阿福」+ 卡内「医疗健康顾问」定位整卡移除（不留白） */
+    /** 心率页「蚂蚁阿福 AI 解读」卡：标题 + 卡内「医疗健康顾问」定位整卡移除 */
     private void hideHrAqCard(View v) {
         if (v == null) {
             return;
@@ -1163,7 +1061,7 @@ public class AdAwayModule extends XposedModule {
                     && Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
                 hideWholeCardByMarker(v, "蚂蚁阿福", "医疗健康顾问");
             }
-            return; // TextView 无子视图
+            return;
         }
         if (v instanceof ViewGroup) {
             ViewGroup vg = (ViewGroup) v;
@@ -1341,6 +1239,7 @@ public class AdAwayModule extends XposedModule {
                                 this::hideSleepResearchCard, 20);
                         scheduleRepeat(root, 0, "hr consult scan error", this::hideHrConsultCard, 20);
                         scheduleRepeat(root, 0, "hr aq scan error", this::hideHrAqCard, 20);
+                        scheduleRepeat(root, 0, "shift reapply error", vv -> reapplyAllShifts(), 20);
                     }
                 } catch (Throwable t) {
                     log(Log.ERROR, TAG, "weight plan root failed", t);
@@ -1450,103 +1349,14 @@ public class AdAwayModule extends XposedModule {
                     mHiddenHeights.put(key, cardH);
                 }
                 handledCards.add(key);
+                mHiddenViews.put(key, new java.lang.ref.WeakReference<>(card));
                 card.setVisibility(View.GONE);
-                disableClickTree(card);
                 log(Log.INFO, TAG, "hidden: " + titleKw + "整卡 layer="
                         + card.getClass().getSimpleName() + " (h=" + cardH + ")");
-                blockTouchOnBlank(card);
             }
-            // 每轮重算位移（绝对位置、不累加）：RN 重新渲染会重置 translationY，必须重压
-            collapseCardUp(card);
+            reassertShiftChain(card);
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "hideWholeCard error", t);
-        }
-    }
-
-    /**
-     * 整卡 GONE 后逐层收拢空白（RN 页必需）：
-     * 1) 同级后续兄弟上移该卡高度 + topMargin 同步压缩；
-     * 2) 父容器若无「正常文案」→ 整层 GONE，再在更上层做同样上移；
-     * 3) ScrollView / 复用容器处停。
-     */
-    /** 隐藏卡片的空容器（及其空祖先）吞掉触摸：空白区域不再响应点击 */
-    private void blockTouchOnBlank(View card) {
-        try {
-            View cur = card;
-            for (int i = 0; i < 4 && cur != null; i++) {
-                ViewParent p = cur.getParent();
-                if (!(p instanceof ViewGroup)) {
-                    break;
-                }
-                ViewGroup parent = (ViewGroup) p;
-                parent.setClickable(false);
-                parent.setLongClickable(false);
-                parent.setOnClickListener(null);
-                parent.setOnTouchListener(new View.OnTouchListener() {
-                    @Override
-                    public boolean onTouch(View v, android.view.MotionEvent e) {
-                        return true; // 吞掉：这块空白点了没反应
-                    }
-                });
-                boolean hasVisible = false;
-                for (int j = 0; j < parent.getChildCount(); j++) {
-                    View c = parent.getChildAt(j);
-                    if (c != cur && c.getVisibility() == View.VISIBLE && c.getHeight() > 0) {
-                        hasVisible = true;
-                        break;
-                    }
-                }
-                if (hasVisible) {
-                    break;
-                }
-                cur = parent;
-            }
-            if (debugLog()) {
-                log(Log.INFO, TAG, "blank area touch blocked");
-            }
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "block touch failed", t);
-        }
-    }
-
-    private void collapseCardUp(View card) {
-        if (card == null) {
-            return;
-        }
-        // 原生页：卡片 GONE 后由布局系统自动重排。任何位移/上卷都会挤乱同页其它卡片
-        // （v5 在原生页上卷父容器导致心率页错位），故这里只保留 GONE。
-        ViewParent cp = card.getParent();
-        boolean rn = isReactTree(card) || (cp instanceof View && isReactTree((View) cp));
-        if (!rn) {
-            if (debugLog()) {
-                log(Log.INFO, TAG, "native card gone, rely on reflow");
-            }
-            return;
-        }
-        View node = card;
-        for (int lv = 0; lv < 4; lv++) {
-            shiftSiblingsAfter(node);
-            ViewParent p = node.getParent();
-            if (!(p instanceof ViewGroup)) {
-                break;
-            }
-            ViewGroup parent = (ViewGroup) p;
-            if (parent instanceof ScrollView || isAdapterContainer(parent)) {
-                break;
-            }
-            if (containsNormalText(parent)) {
-                break;
-            }
-            String key = Integer.toHexString(System.identityHashCode(parent));
-            if (!handledCards.contains(key)) {
-                handledCards.add(key);
-                parent.setVisibility(View.GONE);
-                disableClickTree(parent);
-            }
-            node = parent;
-        }
-        if (debugLog()) {
-            log(Log.INFO, TAG, "collapseCardUp done");
         }
     }
 
@@ -1573,8 +1383,11 @@ public class AdAwayModule extends XposedModule {
                 for (int i = 0; i < vg.getChildCount(); i++) {
                     View child = vg.getChildAt(i);
                     if (child.getVisibility() == View.GONE) {
-                        if (handledCards.contains(
-                                Integer.toHexString(System.identityHashCode(child)))) {
+                        String ck = Integer.toHexString(System.identityHashCode(child));
+                        Integer recorded = mHiddenHeights.get(ck);
+                        if (recorded != null) {
+                            running += recorded;
+                        } else if (handledCards.contains(ck)) {
                             running += child.getHeight();
                         }
                         continue;
@@ -1603,8 +1416,11 @@ public class AdAwayModule extends XposedModule {
             for (int i = 0; i < vg.getChildCount(); i++) {
                 View c = vg.getChildAt(i);
                 if (c.getVisibility() == View.GONE) {
-                    if (handledCards.contains(
-                            Integer.toHexString(System.identityHashCode(c)))) {
+                    String ck = Integer.toHexString(System.identityHashCode(c));
+                    Integer recorded = mHiddenHeights.get(ck);
+                    if (recorded != null) {
+                        dead += recorded;
+                    } else if (handledCards.contains(ck)) {
                         dead += c.getHeight();
                     }
                 } else {
@@ -2619,7 +2435,7 @@ public class AdAwayModule extends XposedModule {
             Class<?> data = Class.forName(
                     "com.xiaomi.fitness.membership.export.data.VipExpiredFaceData", true, cl);
             Class<?> fn0 = Class.forName("kotlin.jvm.functions.Function0", true, cl);
-            Method m = findMethodByArity(clazz, "showMembershipExpiredFaceDialog", 3);
+            Method m = clazz.getDeclaredMethod("showMembershipExpiredFaceDialog", fa, data, fn0);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
                 if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_VIP_POPUP)) {
@@ -2835,103 +2651,4 @@ public class AdAwayModule extends XposedModule {
             log(Log.ERROR, TAG, "dnd permission check failed", t);
         }
     }
-private static final String[] PROMO_MARKERS = {
-            "payments/promotion",
-            "membership/config",
-            "membership/info/v2",
-            "get_medical_member_benefit",
-            "get_alipay_doctor_item",
-            "get_alipay_inquiry_info",
-            "getMemberInfo",
-            "queryBannerListV2",
-            "getBannerListV2"
-    };
-
-    private static final String FAKE_PROMO_JSON =
-            "{\"code\":0,\"message\":\"ok\",\"result\":{\"alipayDoctorItem\":[]}}";
-
-    private static final String FAKE_BANNER_JSON =
-            "{\"code\":0,\"message\":\"ok\",\"result\":{}}";
-
-    private void hookOkhttpPromo(ClassLoader cl) throws Throwable {
-        tryHook("okhttp3.internal.cache.CacheInterceptor.intercept (promo)", () -> {
-            Class<?> ci = Class.forName("okhttp3.internal.cache.CacheInterceptor", true, cl);
-            Class<?> chainCls = Class.forName("okhttp3.Interceptor$Chain", true, cl);
-            Method m = ci.getDeclaredMethod("intercept", chainCls);
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
-                        && !Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
-                    return chain.proceed();
-                }
-                Object okChain = chain.getArg(0);
-                String url = callString(callObject(okChain, "request"), "url");
-                if (url == null) {
-                    return chain.proceed();
-                }
-                boolean promo = isPromoUrl(url);
-                boolean banner = url.contains("banner");
-                if (!promo && !banner) {
-                    return chain.proceed();
-                }
-                Object fake = buildFakeResponse(cl, okChain, promo ? FAKE_PROMO_JSON : FAKE_BANNER_JSON);
-                if (fake == null) {
-                    return chain.proceed();
-                }
-                if (debugLog()) {
-                    log(Log.INFO, TAG, (promo ? "promo blocked: " : "banner blocked: ") + url);
-                }
-                return fake;
-            });
-        });
-    }
-
-    private static boolean isPromoUrl(String url) {
-        for (String marker : PROMO_MARKERS) {
-            if (url.contains(marker)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private static Object callObject(Object target, String method) {
-        try {
-            return target.getClass().getMethod(method).invoke(target);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static String callString(Object target, String method) {
-        Object r = callObject(target, method);
-        return r == null ? null : r.toString();
-    }
-
-    private Object buildFakeResponse(ClassLoader cl, Object okChain, String json) {
-        try {
-            Object request = callObject(okChain, "request");
-            Class<?> reqCls = Class.forName("okhttp3.Request", true, cl);
-            Class<?> protoCls = Class.forName("okhttp3.Protocol", true, cl);
-            Class<?> mtCls = Class.forName("okhttp3.MediaType", true, cl);
-            Class<?> rbCls = Class.forName("okhttp3.ResponseBody", true, cl);
-            Class<?> builderCls = Class.forName("okhttp3.Response$Builder", true, cl);
-            Object builder = builderCls.getConstructor().newInstance();
-            builderCls.getMethod("request", reqCls).invoke(builder, request);
-            Object proto = protoCls.getField("HTTP_1_1").get(null);
-            builderCls.getMethod("protocol", protoCls).invoke(builder, proto);
-            builderCls.getMethod("code", int.class).invoke(builder, 200);
-            builderCls.getMethod("message", String.class).invoke(builder, "OK");
-            Object mediaType = mtCls.getMethod("parse", String.class)
-                    .invoke(null, "application/json; charset=utf-8");
-            Object body = rbCls.getMethod("create", mtCls, String.class)
-                    .invoke(null, mediaType, json);
-            builderCls.getMethod("body", rbCls).invoke(builder, body);
-            return builderCls.getMethod("build").invoke(builder);
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "fake promo response failed", t);
-            return null;
-        }
-    }
-
 }
