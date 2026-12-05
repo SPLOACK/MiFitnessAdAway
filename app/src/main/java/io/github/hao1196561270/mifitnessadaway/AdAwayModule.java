@@ -776,17 +776,14 @@ public class AdAwayModule extends XposedModule {
         return n.contains("React") || n.contains("YRN");
     }
 
-    /** 只有 RN 树才需要手动上移/压缩（原生 LinearLayout GONE 后系统自动重排，手动压缩会挤乱间距） */
+    /** 只有 RN 树才手动上移/压缩；原生布局 GONE 后系统自动重排 */
     private void shiftSiblingsIfRn(View goneView) {
         if (goneView == null) {
             return;
         }
         ViewParent p = goneView.getParent();
-        boolean rn = isReactTree(goneView) || (p instanceof View && isReactTree((View) p));
-        if (rn) {
+        if (isReactTree(goneView) || (p instanceof View && isReactTree((View) p))) {
             shiftSiblingsAfter(goneView);
-        } else if (debugLog()) {
-            log(Log.INFO, TAG, "native tree: rely on reflow, skip shift");
         }
     }
 
@@ -1388,9 +1385,19 @@ public class AdAwayModule extends XposedModule {
         if (card == null) {
             return;
         }
+        // 原生页：卡片 GONE 后由布局系统自动重排。任何位移/上卷都会挤乱同页其它卡片
+        // （v5 在原生页上卷父容器导致心率页错位），故这里只保留 GONE。
+        ViewParent cp = card.getParent();
+        boolean rn = isReactTree(card) || (cp instanceof View && isReactTree((View) cp));
+        if (!rn) {
+            if (debugLog()) {
+                log(Log.INFO, TAG, "native card gone, rely on reflow");
+            }
+            return;
+        }
         View node = card;
         for (int lv = 0; lv < 4; lv++) {
-            shiftSiblingsIfRn(node);
+            shiftSiblingsAfter(node);
             ViewParent p = node.getParent();
             if (!(p instanceof ViewGroup)) {
                 break;
