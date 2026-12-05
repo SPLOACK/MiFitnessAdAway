@@ -1139,19 +1139,7 @@ public class AdAwayModule extends XposedModule {
                     }
                     scheduleRepeat(v, 0, "AqView scan error", this::hideAqCard);
                     scheduleRepeat(v, 0, "consult scan error", this::hideConsultCardNative, 20);
-                    final View dumpRoot = v;
-                    new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                        @Override
-                        public void run() {
-                            try {
-                                log(Log.INFO, TAG, "TREE ==== begin " + dumpRoot.getClass().getSimpleName());
-                                dumpViewTree(dumpRoot, 0);
-                                log(Log.INFO, TAG, "TREE ==== end");
-                            } catch (Throwable t) {
-                                log(Log.ERROR, TAG, "tree dump failed", t);
-                            }
-                        }
-                    }, 3000);
+                    scheduleTreeDump(v);
                 } catch (Throwable t) {
                     log(Log.ERROR, TAG, "fragment scan error", t);
                 }
@@ -1202,19 +1190,7 @@ public class AdAwayModule extends XposedModule {
                         scheduleRepeat(roots[idx], 0, "AqView scan error", this::hideAqCard);
                         scheduleRepeat(roots[idx], 0, "consult scan error", this::hideConsultCardNative, 20);
                         // 诊断：3 秒后 dump 视图树，找问诊卡真实类名
-                        final View dumpRoot = roots[idx];
-                        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                            @Override
-                            public void run() {
-                                try {
-                                    log(Log.INFO, TAG, "TREE ==== begin " + dumpRoot.getClass().getSimpleName());
-                                    dumpViewTree(dumpRoot, 0);
-                                    log(Log.INFO, TAG, "TREE ==== end");
-                                } catch (Throwable t) {
-                                    log(Log.ERROR, TAG, "tree dump failed", t);
-                                }
-                            }
-                        }, 3000);
+                        scheduleTreeDump(roots[idx]);
                     }
                     return result;
                 });
@@ -1248,6 +1224,27 @@ public class AdAwayModule extends XposedModule {
             for (int i = 0; i < vg.getChildCount(); i++) {
                 hideAqCard(vg.getChildAt(i));
             }
+        }
+    }
+
+    private void scheduleTreeDump(final View root) {
+        if (root == null) {
+            return;
+        }
+        for (final long delay : new long[]{3000L, 10000L}) {
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        log(Log.INFO, TAG, "TREE ==== begin " + root.getClass().getSimpleName()
+                                + " @" + delay);
+                        dumpViewTree(root, 0);
+                        log(Log.INFO, TAG, "TREE ==== end @" + delay);
+                    } catch (Throwable t) {
+                        log(Log.ERROR, TAG, "tree dump failed", t);
+                    }
+                }
+            }, delay);
         }
     }
 
