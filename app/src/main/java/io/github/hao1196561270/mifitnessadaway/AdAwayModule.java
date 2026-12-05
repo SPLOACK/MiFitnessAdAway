@@ -732,7 +732,7 @@ public class AdAwayModule extends XposedModule {
         disableClickTree(node);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
                 + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
-        shiftSiblingsAfter(node);
+        shiftSiblingsIfRn(node);
 
         ViewParent p = node.getParent();
         if (p instanceof ViewGroup) {
@@ -767,7 +767,30 @@ public class AdAwayModule extends XposedModule {
         return false;
     }
 
-        /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
+        /** 是否 RN 渲染树（React/YRN 容器） */
+    private boolean isReactTree(View v) {
+        if (v == null) {
+            return false;
+        }
+        String n = v.getClass().getName();
+        return n.contains("React") || n.contains("YRN");
+    }
+
+    /** 只有 RN 树才需要手动上移/压缩（原生 LinearLayout GONE 后系统自动重排，手动压缩会挤乱间距） */
+    private void shiftSiblingsIfRn(View goneView) {
+        if (goneView == null) {
+            return;
+        }
+        ViewParent p = goneView.getParent();
+        boolean rn = isReactTree(goneView) || (p instanceof View && isReactTree((View) p));
+        if (rn) {
+            shiftSiblingsAfter(goneView);
+        } else if (debugLog()) {
+            log(Log.INFO, TAG, "native tree: rely on reflow, skip shift");
+        }
+    }
+
+    /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
     private void shiftSiblingsAfter(View goneView) {
         try {
             ViewParent p = goneView.getParent();
@@ -1345,12 +1368,50 @@ public class AdAwayModule extends XposedModule {
             handledCards.add(key);
             if (card.getVisibility() != View.GONE) {
                 card.setVisibility(View.GONE);
+                disableClickTree(card);
                 log(Log.INFO, TAG, "hidden: " + titleKw + "整卡 layer="
                         + card.getClass().getSimpleName() + " (h=" + card.getHeight() + ")");
             }
-            reassertShiftChain(card);
+            collapseCardUp(card);
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "hideWholeCard error", t);
+        }
+    }
+
+    /**
+     * 整卡 GONE 后逐层收拢空白（RN 页必需）：
+     * 1) 同级后续兄弟上移该卡高度 + topMargin 同步压缩；
+     * 2) 父容器若无「正常文案」→ 整层 GONE，再在更上层做同样上移；
+     * 3) ScrollView / 复用容器处停。
+     */
+    private void collapseCardUp(View card) {
+        if (card == null) {
+            return;
+        }
+        View node = card;
+        for (int lv = 0; lv < 4; lv++) {
+            shiftSiblingsIfRn(node);
+            ViewParent p = node.getParent();
+            if (!(p instanceof ViewGroup)) {
+                break;
+            }
+            ViewGroup parent = (ViewGroup) p;
+            if (parent instanceof ScrollView || isAdapterContainer(parent)) {
+                break;
+            }
+            if (containsNormalText(parent)) {
+                break;
+            }
+            String key = Integer.toHexString(System.identityHashCode(parent));
+            if (!handledCards.contains(key)) {
+                handledCards.add(key);
+                parent.setVisibility(View.GONE);
+                disableClickTree(parent);
+            }
+            node = parent;
+        }
+        if (debugLog()) {
+            log(Log.INFO, TAG, "collapseCardUp done");
         }
     }
 
