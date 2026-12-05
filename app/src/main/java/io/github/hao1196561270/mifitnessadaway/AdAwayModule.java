@@ -1427,6 +1427,8 @@ public class AdAwayModule extends XposedModule {
                         + card.getClass().getSimpleName() + " (h=" + card.getHeight() + ")");
                 // 只收拢一次：shiftSiblingsAfter 是累加位移，重复执行会让整页逐轮上飘
                 collapseCardUp(card);
+                // 卡片已隐藏但容器还挂着点击（RN）：吞掉这块空白的触摸，点不进问诊页
+                blockTouchOnBlank(card);
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "hideWholeCard error", t);
@@ -1439,6 +1441,46 @@ public class AdAwayModule extends XposedModule {
      * 2) 父容器若无「正常文案」→ 整层 GONE，再在更上层做同样上移；
      * 3) ScrollView / 复用容器处停。
      */
+    /** 隐藏卡片的空容器（及其空祖先）吞掉触摸：空白区域不再响应点击 */
+    private void blockTouchOnBlank(View card) {
+        try {
+            View cur = card;
+            for (int i = 0; i < 4 && cur != null; i++) {
+                ViewParent p = cur.getParent();
+                if (!(p instanceof ViewGroup)) {
+                    break;
+                }
+                ViewGroup parent = (ViewGroup) p;
+                parent.setClickable(false);
+                parent.setLongClickable(false);
+                parent.setOnClickListener(null);
+                parent.setOnTouchListener(new View.OnTouchListener() {
+                    @Override
+                    public boolean onTouch(View v, android.view.MotionEvent e) {
+                        return true; // 吞掉：这块空白点了没反应
+                    }
+                });
+                boolean hasVisible = false;
+                for (int j = 0; j < parent.getChildCount(); j++) {
+                    View c = parent.getChildAt(j);
+                    if (c != cur && c.getVisibility() == View.VISIBLE && c.getHeight() > 0) {
+                        hasVisible = true;
+                        break;
+                    }
+                }
+                if (hasVisible) {
+                    break;
+                }
+                cur = parent;
+            }
+            if (debugLog()) {
+                log(Log.INFO, TAG, "blank area touch blocked");
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "block touch failed", t);
+        }
+    }
+
     private void collapseCardUp(View card) {
         if (card == null) {
             return;
