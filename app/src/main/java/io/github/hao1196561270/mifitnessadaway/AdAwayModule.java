@@ -1034,52 +1034,26 @@ public class AdAwayModule extends XposedModule {
             });
         });
 
-        // 诊断：视图构造也记一笔（确认卡片是不是这个组件）
-        for (String ctorSig : new String[]{"<init>(android.content.Context)", "<init>(android.content.Context, android.util.AttributeSet)"}) {
-            final String sig = ctorSig;
-            tryHook("HealthBannerCardSetView." + sig + " (diag)", () -> {
-                Class<?> vc = Class.forName("com.xiaomi.fitness.view.HealthBannerCardSetView", true, cl);
-                java.lang.reflect.Constructor<?> ctor;
-                if (sig.contains("AttributeSet")) {
-                    ctor = vc.getDeclaredConstructor(Context.class, android.util.AttributeSet.class);
-                } else {
-                    ctor = vc.getDeclaredConstructor(Context.class);
-                }
-                ctor.setAccessible(true);
-                hook(ctor).intercept(chain -> {
-                    log(Log.INFO, TAG, "DIAG HealthBannerCardSetView constructed: " + sig);
-                    return chain.proceed();
+        // HealthBannerCardSetView：任何构造器被调用就记日志并立即 GONE（Kotlin 默认参数会走合成构造器）
+        tryHook("HealthBannerCardSetView.<init> (all, gone)", () -> {
+            Class<?> vc = Class.forName("com.xiaomi.fitness.view.HealthBannerCardSetView", true, cl);
+            for (java.lang.reflect.Constructor<?> ctor : vc.getDeclaredConstructors()) {
+                final java.lang.reflect.Constructor<?> c = ctor;
+                c.setAccessible(true);
+                hook(c).intercept(chain -> {
+                    Object result = chain.proceed();
+                    try {
+                        Object self = chain.getThisObject();
+                        if (self instanceof View) {
+                            ((View) self).setVisibility(View.GONE);
+                        }
+                        log(Log.INFO, TAG, "DIAG HealthBannerCardSetView constructed & GONE");
+                    } catch (Throwable t) {
+                        log(Log.ERROR, TAG, "hide HealthBannerCardSetView failed", t);
+                    }
+                    return result;
                 });
-            });
-        }
-
-        // 数据层：问诊卡模型列表直接返回空（不依赖视图类名）
-        tryHook("PingAnHealthExtKt.getPingAnHealthCardOnlyModelList (empty)", () -> {
-            Class<?> clazz = Class.forName("com.xiaomi.fitness.util.PingAnHealthExtKt", true, cl);
-            Method m = clazz.getDeclaredMethod(
-                    "getPingAnHealthCardOnlyModelList", int.class, String.class);
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                return chain.proceed();
             }
-                if (debugLog()) {
-                    log(Log.INFO, TAG, "consult card models emptied");
-                }
-                return Collections.emptyList();
-            });
-        });
-        tryHook("PingAnHealthExtKt.getHealthVisitDoctorAndSleepBreathTemporaryStopCardModelList (empty)", () -> {
-            Class<?> clazz = Class.forName("com.xiaomi.fitness.util.PingAnHealthExtKt", true, cl);
-            Method m = clazz.getDeclaredMethod(
-                    "getHealthVisitDoctorAndSleepBreathTemporaryStopCardModelList", int.class);
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                return chain.proceed();
-            }
-                return Collections.emptyList();
-            });
         });
 
         String clsName = "com.xiaomi.fitness.util.PingAnHealthExtKt";
@@ -1128,9 +1102,7 @@ public class AdAwayModule extends XposedModule {
                         return result;
                     }
                     String cn = self.getClass().getName();
-                    if (!(cn.contains(".health.") || cn.contains(".hrm.")
-                            || cn.contains(".sleep.") || cn.contains(".weight.")
-                            || cn.contains(".stress."))) {
+                    if (cn.contains("androidx.") || cn.contains("android.")) {
                         return result;
                     }
                     View v = (View) self.getClass().getMethod("getView").invoke(self);
