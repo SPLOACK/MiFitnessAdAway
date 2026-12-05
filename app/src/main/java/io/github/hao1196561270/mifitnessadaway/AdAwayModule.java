@@ -1045,7 +1045,14 @@ public class AdAwayModule extends XposedModule {
                     try {
                         Object self = chain.getThisObject();
                         if (self instanceof View) {
-                            ((View) self).setVisibility(View.GONE);
+                            final View v = (View) self;
+                            v.setVisibility(View.GONE);
+                            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                                @Override
+                                public void run() {
+                                    collapseAncestors(v);
+                                }
+                            }, 600);
                         }
                         log(Log.INFO, TAG, "DIAG HealthBannerCardSetView constructed & GONE");
                     } catch (Throwable t) {
@@ -1196,6 +1203,44 @@ public class AdAwayModule extends XposedModule {
             for (int i = 0; i < vg.getChildCount(); i++) {
                 hideAqCard(vg.getChildAt(i));
             }
+        }
+    }
+
+    /** 视图已 GONE 后，把没有其他可见内容的外层容器高度压成 0 并断开点击（消除空白与误触） */
+    private void collapseAncestors(View v) {
+        View cur = v;
+        for (int i = 0; i < 6 && cur != null; i++) {
+            ViewParent p = cur.getParent();
+            if (!(p instanceof ViewGroup)) {
+                break;
+            }
+            ViewGroup parent = (ViewGroup) p;
+            boolean hasVisible = false;
+            for (int j = 0; j < parent.getChildCount(); j++) {
+                View c = parent.getChildAt(j);
+                if (c != cur && c.getVisibility() == View.VISIBLE && c.getHeight() > 0) {
+                    hasVisible = true;
+                    break;
+                }
+            }
+            if (hasVisible) {
+                break;
+            }
+            try {
+                ViewGroup.LayoutParams lp = parent.getLayoutParams();
+                if (lp != null) {
+                    lp.height = 0;
+                    parent.setLayoutParams(lp);
+                }
+                parent.setVisibility(View.GONE);
+                parent.setClickable(false);
+                parent.setEnabled(false);
+                parent.setOnClickListener(null);
+            } catch (Throwable t) {
+                log(Log.ERROR, TAG, "collapse ancestor failed", t);
+                break;
+            }
+            cur = parent;
         }
     }
 
