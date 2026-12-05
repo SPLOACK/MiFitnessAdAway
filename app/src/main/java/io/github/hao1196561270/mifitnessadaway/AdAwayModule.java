@@ -198,6 +198,7 @@ public class AdAwayModule extends XposedModule {
             hookPingAnConsult(cl);
             // 睡/心率页顶部「蚂蚁阿福 AI 解读」卡无数据接口，视图层隐藏（Q6-B）
             hookAqViewHide(cl);
+        hookAllFragments(cl);
             // 压力页问诊卡见 hookWeightPlanCard（RN 宿主统一扫描，备注看那）
         }
         // 睡眠页底部研究/改善运营卡（Q1-A 开关，Q2-A 视图层精准法）
@@ -1110,6 +1111,55 @@ public class AdAwayModule extends XposedModule {
      * - attach 时同步扫描（视图已存在但尚未 measure/draw → 第一帧即不可见，零闪现）；
      * - 保留 800ms 轮询兜底（防异步重建/后续 visible）。
      */
+    /** 通用兜底：所有 Fragment 的 performViewCreated 都经过这里，按包名过滤健康页 */
+    private void hookAllFragments(ClassLoader cl) throws Throwable {
+        if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+            return;
+        }
+        tryHook("Fragment.performViewCreated (health pages)", () -> {
+            Class<?> fragCls = Class.forName("androidx.fragment.app.Fragment", true, cl);
+            Method m = fragCls.getDeclaredMethod("performViewCreated");
+            m.setAccessible(true);
+            hook(m).intercept(chain -> {
+                Object result = chain.proceed();
+                try {
+                    Object self = chain.getThisObject();
+                    if (self == null) {
+                        return result;
+                    }
+                    String cn = self.getClass().getName();
+                    if (!(cn.contains(".health.") || cn.contains(".hrm.")
+                            || cn.contains(".sleep.") || cn.contains(".weight.")
+                            || cn.contains(".stress."))) {
+                        return result;
+                    }
+                    View v = (View) self.getClass().getMethod("getView").invoke(self);
+                    if (v == null) {
+                        return result;
+                    }
+                    scheduleRepeat(v, 0, "AqView scan error", this::hideAqCard);
+                    scheduleRepeat(v, 0, "consult scan error", this::hideConsultCardNative, 20);
+                    final View dumpRoot = v;
+                    new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                log(Log.INFO, TAG, "TREE ==== begin " + dumpRoot.getClass().getSimpleName());
+                                dumpViewTree(dumpRoot, 0);
+                                log(Log.INFO, TAG, "TREE ==== end");
+                            } catch (Throwable t) {
+                                log(Log.ERROR, TAG, "tree dump failed", t);
+                            }
+                        }
+                    }, 3000);
+                } catch (Throwable t) {
+                    log(Log.ERROR, TAG, "fragment scan error", t);
+                }
+                return result;
+            });
+        });
+    }
+
     private void hookAqViewHide(ClassLoader cl) throws Throwable {
         String[] hosts = new String[]{
                 "com.xiaomi.fitness.health.sleep.ui.SleepDayItemFragment",
