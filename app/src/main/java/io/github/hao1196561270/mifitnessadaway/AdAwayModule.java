@@ -719,7 +719,7 @@ public class AdAwayModule extends XposedModule {
         node.setVisibility(View.GONE);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
                 + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
-        shiftSiblingsAbsolute(node);
+        reassertShiftChain(node);
 
         ViewParent p = node.getParent();
         if (p instanceof ViewGroup) {
@@ -766,7 +766,7 @@ public class AdAwayModule extends XposedModule {
                     mHiddenHeights.remove(key);
                     continue;
                 }
-                shiftSiblingsAbsolute(v);
+                reassertShiftChain(v);
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "reapply shifts failed", t);
