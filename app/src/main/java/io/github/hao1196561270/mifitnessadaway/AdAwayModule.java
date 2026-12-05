@@ -1190,7 +1190,7 @@ public class AdAwayModule extends XposedModule {
                             }
                         });
                         // 异步兜底
-                        scheduleRepeat(roots[idx], 0, "AqView scan error", this::hideAqCard);
+                        scheduleRepeat(roots[idx], 0, "AqView scan error", this::hideAqCard, 25);
                         scheduleRepeat(roots[idx], 0, "consult scan error", this::hideConsultCardNative, 20);
                         // 诊断：3 秒后 dump 视图树，找问诊卡真实类名
                         final View dumpRoot = roots[idx];
@@ -1372,7 +1372,7 @@ public class AdAwayModule extends XposedModule {
                     || (mIdMinePingan != 0 && v.getId() == mIdMinePingan)
                     || (mIdHealthBannerCardSet != 0 && v.getId() == mIdHealthBannerCardSet)) {
                 if (Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                    goneOnce(v, "consult card (by id)");
+                    hideCardSafely(v, "consult card (by id)");
                 }
                 return;
             }
@@ -1415,9 +1415,7 @@ public class AdAwayModule extends XposedModule {
             return;
         }
         handledCards.add(key);
-        card.setVisibility(View.GONE);
-        log(Log.INFO, TAG, "hidden: 健康问诊(原生) (" + card.getClass().getSimpleName()
-                + ", h=" + card.getHeight() + ")");
+        hideCardSafely(card, "健康问诊(原生)");
     }
 
     /**
