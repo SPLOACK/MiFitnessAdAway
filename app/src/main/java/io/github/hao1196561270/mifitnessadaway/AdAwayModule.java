@@ -165,9 +165,9 @@ public class AdAwayModule extends XposedModule {
     }
 
     private void installHooks(ClassLoader cl) throws Throwable {
-        // banner 数据 getter（首页/设备/我的/运动/公告共用底座，受总开关控制）
-        hookBannerListGetter(cl, "com.fitness.banner.export.compare.BannerResponseResultV1", "getBannerList");
-        hookBannerListGetter(cl, "com.fitness.banner.export.compare.BannerResponseResultV2", "getBannerList");
+        // 网络/数据拦截已按要求移除（banner 数据 getter 清空不再 hook）
+        // hookBannerListGetter(cl, "com.fitness.banner.export.compare.BannerResponseResultV1", "getBannerList");
+        // hookBannerListGetter(cl, "com.fitness.banner.export.compare.BannerResponseResultV2", "getBannerList");
 
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_SPLASH)) {
             hookSplashAdPreference(cl);
@@ -179,9 +179,9 @@ public class AdAwayModule extends XposedModule {
             hookMineDoctor(cl);
         }
         // RN「我的」页视图树扫描兜底（VIP 卡/问诊卡为 JS 渲染，数据层不可达时隐藏文本节点）
-        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
-            hookMineFragmentV4ViewScan(cl);
-        }
+        // if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP) || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
+        //     hookMineFragmentV4ViewScan(cl);
+        // }
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_SPORT_BANNER)) {
             hookSportBanner(cl);
         }
@@ -492,7 +492,6 @@ public class AdAwayModule extends XposedModule {
                 final View root = (View) chain.getArg(0);
                 if (root != null) {
                     scheduleRepeat(root, 0, "view scan error", this::scanAndHideInternal);
-                    scheduleRepeat(root, 0, "shift reapply error", vv -> reapplyAllShifts());
                 }
                 // 表盘导出备份触发：开"我的"页即扫一次缓存（schedule 内自带开关门控）
                 scheduleExportScan();
@@ -528,13 +527,6 @@ public class AdAwayModule extends XposedModule {
 
     /** aqContainer 资源 id（首次扫描时按包名解析，避免异常） */
     private int mAqContainerResId;
-
-    /** 已被我们隐藏的视图 -> 隐藏前高度（GONE 后 getHeight()=0，收空白必须用记录值） */
-    private final java.util.Map<String, Integer> mHiddenHeights = new java.util.HashMap<>();
-
-    /** 已隐藏视图的弱引用（每轮重算位移用） */
-    private final java.util.Map<String, java.lang.ref.WeakReference<View>> mHiddenViews =
-            new java.util.HashMap<>();
 
     /**
      * 运动页锚点策略：找到「训练指标」文本，其所在行之后的所有兄弟（运动团/活动推荐
@@ -713,13 +705,11 @@ public class AdAwayModule extends XposedModule {
             // 还没测量完：不记账，下一轮扫描再处理，避免"记账了但平移 0"的永久留白
             return;
         }
-        mHiddenHeights.put(key, h);
         handledCards.add(key);
-        mHiddenViews.put(key, new java.lang.ref.WeakReference<>(node));
         node.setVisibility(View.GONE);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
                 + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
-        reassertShiftChain(node);
+        shiftSiblingsAfter(node);
 
         ViewParent p = node.getParent();
         if (p instanceof ViewGroup) {
@@ -754,57 +744,7 @@ public class AdAwayModule extends XposedModule {
         return false;
     }
 
-        /** 每轮把所有已隐藏视图的位移按绝对位置重算（RN 重新渲染会重置 translationY） */
-    private void reapplyAllShifts() {
-        try {
-            java.util.List<String> keys = new java.util.ArrayList<>(mHiddenViews.keySet());
-            for (String key : keys) {
-                java.lang.ref.WeakReference<View> ref = mHiddenViews.get(key);
-                View v = ref == null ? null : ref.get();
-                if (v == null || v.getParent() == null) {
-                    mHiddenViews.remove(key);
-                    mHiddenHeights.remove(key);
-                    continue;
-                }
-                reassertShiftChain(v);
-            }
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "reapply shifts failed", t);
-        }
-    }
-
-    /** 绝对位移：可见兄弟的 translationY = -(其上方被隐藏兄弟的总高度)，可重复调用不累加 */
-    private void shiftSiblingsAbsolute(View goneView) {
-        try {
-            ViewParent p = goneView.getParent();
-            if (!(p instanceof ViewGroup)) {
-                return;
-            }
-            ViewGroup vg = (ViewGroup) p;
-            int dead = 0;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                View child = vg.getChildAt(i);
-                if (child.getVisibility() == View.GONE) {
-                    String ck = Integer.toHexString(System.identityHashCode(child));
-                    Integer recorded = mHiddenHeights.get(ck);
-                    if (recorded != null) {
-                        dead += recorded;
-                    } else if (handledCards.contains(ck)) {
-                        dead += child.getHeight();
-                    }
-                    continue;
-                }
-                int want = -dead;
-                if (child.getTranslationY() != want) {
-                    child.setTranslationY(want);
-                }
-            }
-        } catch (Throwable t) {
-            log(Log.ERROR, TAG, "shiftSiblingsAbsolute failed", t);
-        }
-    }
-
-    /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
+        /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
     private void shiftSiblingsAfter(View goneView) {
         try {
             ViewParent p = goneView.getParent();
@@ -988,9 +928,6 @@ public class AdAwayModule extends XposedModule {
                         });
                         // 异步兜底
                         scheduleRepeat(roots[idx], 0, "AqView scan error", this::hideAqCard);
-                        scheduleRepeat(roots[idx], 0, "hr consult scan error", this::hideHrConsultCard, 20);
-                        scheduleRepeat(roots[idx], 0, "hr aq scan error", this::hideHrAqCard, 20);
-                        scheduleRepeat(roots[idx], 0, "shift reapply error", vv -> reapplyAllShifts(), 20);
                     }
                     return result;
                 });
@@ -1023,50 +960,6 @@ public class AdAwayModule extends XposedModule {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 hideAqCard(vg.getChildAt(i));
-            }
-        }
-    }
-
-    /** 心率/血氧页「健康问诊」推广卡：标题 + 卡内「会员免费」定位整卡移除 */
-    private void hideHrConsultCard(View v) {
-        if (v == null) {
-            return;
-        }
-        if (v instanceof TextView) {
-            CharSequence cs = ((TextView) v).getText();
-            String text = cs == null ? "" : cs.toString();
-            if (!text.isEmpty() && text.contains("健康问诊")
-                    && Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                hideWholeCardByMarker(v, "健康问诊", "会员免费");
-            }
-            return;
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                hideHrConsultCard(vg.getChildAt(i));
-            }
-        }
-    }
-
-    /** 心率页「蚂蚁阿福 AI 解读」卡：标题 + 卡内「医疗健康顾问」定位整卡移除 */
-    private void hideHrAqCard(View v) {
-        if (v == null) {
-            return;
-        }
-        if (v instanceof TextView) {
-            CharSequence cs = ((TextView) v).getText();
-            String text = cs == null ? "" : cs.toString();
-            if (!text.isEmpty() && (text.contains("蚂蚁阿福") || text.contains("阿福AI"))
-                    && Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                hideWholeCardByMarker(v, "蚂蚁阿福", "医疗健康顾问");
-            }
-            return;
-        }
-        if (v instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                hideHrAqCard(vg.getChildAt(i));
             }
         }
     }
@@ -1237,9 +1130,6 @@ public class AdAwayModule extends XposedModule {
                                 this::hideStressConsultRoot, 20);
                         scheduleRepeat(root, 0, "sleep research scan error",
                                 this::hideSleepResearchCard, 20);
-                        scheduleRepeat(root, 0, "hr consult scan error", this::hideHrConsultCard, 20);
-                        scheduleRepeat(root, 0, "hr aq scan error", this::hideHrAqCard, 20);
-                        scheduleRepeat(root, 0, "shift reapply error", vv -> reapplyAllShifts(), 20);
                     }
                 } catch (Throwable t) {
                     log(Log.ERROR, TAG, "weight plan root failed", t);
@@ -1343,16 +1233,11 @@ public class AdAwayModule extends XposedModule {
                 }
             }
             String key = Integer.toHexString(System.identityHashCode(card));
+            handledCards.add(key);
             if (card.getVisibility() != View.GONE) {
-                int cardH = card.getHeight() > 0 ? card.getHeight() : card.getMeasuredHeight();
-                if (cardH > 0) {
-                    mHiddenHeights.put(key, cardH);
-                }
-                handledCards.add(key);
-                mHiddenViews.put(key, new java.lang.ref.WeakReference<>(card));
                 card.setVisibility(View.GONE);
                 log(Log.INFO, TAG, "hidden: " + titleKw + "整卡 layer="
-                        + card.getClass().getSimpleName() + " (h=" + cardH + ")");
+                        + card.getClass().getSimpleName() + " (h=" + card.getHeight() + ")");
             }
             reassertShiftChain(card);
         } catch (Throwable t) {
@@ -1383,11 +1268,8 @@ public class AdAwayModule extends XposedModule {
                 for (int i = 0; i < vg.getChildCount(); i++) {
                     View child = vg.getChildAt(i);
                     if (child.getVisibility() == View.GONE) {
-                        String ck = Integer.toHexString(System.identityHashCode(child));
-                        Integer recorded = mHiddenHeights.get(ck);
-                        if (recorded != null) {
-                            running += recorded;
-                        } else if (handledCards.contains(ck)) {
+                        if (handledCards.contains(
+                                Integer.toHexString(System.identityHashCode(child)))) {
                             running += child.getHeight();
                         }
                         continue;
@@ -1416,11 +1298,8 @@ public class AdAwayModule extends XposedModule {
             for (int i = 0; i < vg.getChildCount(); i++) {
                 View c = vg.getChildAt(i);
                 if (c.getVisibility() == View.GONE) {
-                    String ck = Integer.toHexString(System.identityHashCode(c));
-                    Integer recorded = mHiddenHeights.get(ck);
-                    if (recorded != null) {
-                        dead += recorded;
-                    } else if (handledCards.contains(ck)) {
+                    if (handledCards.contains(
+                            Integer.toHexString(System.identityHashCode(c)))) {
                         dead += c.getHeight();
                     }
                 } else {
