@@ -227,9 +227,6 @@ public class AdAwayModule extends XposedModule {
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_VIP_POPUP)) {
             hookVipPopup(cl);
         }
-        // 诊断：记录所有 Activity（定位点空白时真正打开的是哪个页面）
-        hookActivityLogger(cl);
-
         // 问诊页 Activity：点中空白/误触也进不去（打开即 finish）
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
             hookConsultActivity(cl);
@@ -253,25 +250,6 @@ public class AdAwayModule extends XposedModule {
         if (dndSync()) {
             hookDndSync(cl);
         }
-    }
-
-    /** 诊断：打印每个 Activity 类名（用于定位「问诊分类」页的真实类） */
-    private void hookActivityLogger(ClassLoader cl) {
-        tryHook("Activity.onCreate logger (diag)", () -> {
-            Class<?> act = Class.forName("android.app.Activity", false, cl);
-            Method m = act.getDeclaredMethod("onCreate", Bundle.class);
-            m.setAccessible(true);
-            hook(m).intercept(chain -> {
-                Object result = chain.proceed();
-                try {
-                    log(Log.INFO, TAG, "ACTIVITY: "
-                            + chain.getThisObject().getClass().getName());
-                } catch (Throwable ignored) {
-                    // ignore
-                }
-                return result;
-            });
-        });
     }
 
     /** 问诊相关页面：打开即关闭（拦截误触进问诊） */
@@ -658,6 +636,9 @@ public class AdAwayModule extends XposedModule {
     /** aqContainer 资源 id（首次扫描时按包名解析，避免异常） */
     private int mAqContainerResId;
 
+    /** 已对每个子视图施加的 translationY（幂等记账：RN 重置后下一轮能压回去） */
+    private final java.util.Map<String, Integer> mShiftApplied = new java.util.HashMap<>();
+
     /**
      * 运动页锚点策略：找到「训练指标」文本，其所在行之后的所有兄弟（运动团/活动推荐
      * 运营区）整体 GONE，并清空兄弟占位；训练指标以上的正常内容（运动记录/体能状态）保留。
@@ -919,7 +900,13 @@ public class AdAwayModule extends XposedModule {
                     continue;
                 }
                 if (after && child.getVisibility() != View.GONE) {
-                    child.setTranslationY(child.getTranslationY() - h);
+                    String sk = Integer.toHexString(System.identityHashCode(child));
+                    Integer prev = mShiftApplied.get(sk);
+                    int want = (prev == null ? 0 : prev) - h;
+                    if (child.getTranslationY() != want) {
+                        child.setTranslationY(want);
+                    }
+                    mShiftApplied.put(sk, want);
                     // 同步压缩 topMargin：只做 translationY 的话 RN 布局空间还在，会留白
                     try {
                         ViewGroup.LayoutParams lp = child.getLayoutParams();
@@ -1074,67 +1061,6 @@ public class AdAwayModule extends XposedModule {
      * - attach 时同步扫描（视图已存在但尚未 measure/draw → 第一帧即不可见，零闪现）；
      * - 保留 800ms 轮询兜底（防异步重建/后续 visible）。
      */
-    private void scheduleTreeDump(final View root) {
-        if (root == null) {
-            return;
-        }
-        for (final long delay : new long[]{3000L, 10000L}) {
-            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
-                @Override
-                public void run() {
-                    try {
-                        log(Log.INFO, TAG, "TREE ==== begin " + root.getClass().getSimpleName()
-                                + " @" + delay);
-                        dumpViewTree(root, 0);
-                        log(Log.INFO, TAG, "TREE ==== end @" + delay);
-                    } catch (Throwable t) {
-                        log(Log.ERROR, TAG, "tree dump failed", t);
-                    }
-                }
-            }, delay);
-        }
-    }
-
-    private void dumpViewTree(View v, int depth) {
-        if (v == null || depth > 40) {
-            return;
-        }
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < depth; i++) {
-            sb.append("  ");
-        }
-        sb.append(v.getClass().getName());
-        if (v.getId() != View.NO_ID) {
-            try {
-                sb.append(" id=").append(v.getResources().getResourceEntryName(v.getId()));
-            } catch (Throwable ignored) {
-                sb.append(" id=0x").append(Integer.toHexString(v.getId()));
-            }
-        }
-        if (v instanceof TextView) {
-            CharSequence cs = ((TextView) v).getText();
-            if (cs != null && cs.length() > 0) {
-                sb.append(" text='").append(cs.toString().replace('\n', ' ')).append("'");
-            }
-        }
-        sb.append(" h=").append(v.getHeight());
-        if (v.getVisibility() == View.GONE) {
-            sb.append(" GONE");
-        } else if (v.getVisibility() == View.INVISIBLE) {
-            sb.append(" INV");
-        }
-        if (v instanceof ViewGroup) {
-            sb.append(" kids=").append(((ViewGroup) v).getChildCount());
-        }
-        log(Log.INFO, TAG, "TREE " + sb);
-        if (v instanceof ViewGroup) {
-            ViewGroup vg = (ViewGroup) v;
-            for (int i = 0; i < vg.getChildCount(); i++) {
-                dumpViewTree(vg.getChildAt(i), depth + 1);
-            }
-        }
-    }
-
     private void hookAqViewHide(ClassLoader cl) throws Throwable {
         String[] hosts = new String[]{
                 "com.xiaomi.fitness.health.sleep.ui.SleepDayItemFragment",
@@ -1421,7 +1347,6 @@ public class AdAwayModule extends XposedModule {
                     View root = (View) getView.invoke(frag);
                     if (root != null) {
                         log(Log.INFO, TAG, "weight+stress+sleep scan started");
-                        scheduleTreeDump(root);
                         scheduleRepeat(root, 0, "weight plan scan error",
                                 this::hideWeightPlanCard, 20);
                         scheduleRepeat(root, 0, "stress consult scan error",
@@ -1539,11 +1464,10 @@ public class AdAwayModule extends XposedModule {
                 disableClickTree(card);
                 log(Log.INFO, TAG, "hidden: " + titleKw + "整卡 layer="
                         + card.getClass().getSimpleName() + " (h=" + card.getHeight() + ")");
-                // 只收拢一次：shiftSiblingsAfter 是累加位移，重复执行会让整页逐轮上飘
-                collapseCardUp(card);
-                // 卡片已隐藏但容器还挂着点击（RN）：吞掉这块空白的触摸，点不进问诊页
                 blockTouchOnBlank(card);
             }
+            // 每轮都重新施加位移（幂等）：RN 重新渲染会重置 translationY，不重压缝就会回来
+            collapseCardUp(card);
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "hideWholeCard error", t);
         }
