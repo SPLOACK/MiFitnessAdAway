@@ -732,7 +732,7 @@ public class AdAwayModule extends XposedModule {
         disableClickTree(node);
         log(Log.INFO, TAG, "hidden: " + text.substring(0, Math.min(20, text.length()))
                 + " layer=" + node.getClass().getSimpleName() + " (h=" + h + ")");
-        shiftSiblingsIfRn(node);
+        shiftSiblingsAfter(node);
 
         ViewParent p = node.getParent();
         if (p instanceof ViewGroup) {
@@ -767,27 +767,7 @@ public class AdAwayModule extends XposedModule {
         return false;
     }
 
-        /** 是否 RN 渲染树（React/YRN 容器） */
-    private boolean isReactTree(View v) {
-        if (v == null) {
-            return false;
-        }
-        String n = v.getClass().getName();
-        return n.contains("React") || n.contains("YRN");
-    }
-
-    /** 只有 RN 树才手动上移/压缩；原生布局 GONE 后系统自动重排 */
-    private void shiftSiblingsIfRn(View goneView) {
-        if (goneView == null) {
-            return;
-        }
-        ViewParent p = goneView.getParent();
-        if (isReactTree(goneView) || (p instanceof View && isReactTree((View) p))) {
-            shiftSiblingsAfter(goneView);
-        }
-    }
-
-    /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
+        /** 把同父容器中位于 goneView 之后的兄弟上移（按序号，不依赖 RN 布局坐标） */
     private void shiftSiblingsAfter(View goneView) {
         try {
             ViewParent p = goneView.getParent();
@@ -994,6 +974,7 @@ public class AdAwayModule extends XposedModule {
                                     // 心率/血氧页：健康问诊卡 + 蚂蚁阿福卡（按文案整卡移除，不留白）
                                     hideHrConsultCard(v);
                                     hideHrAqCard(v);
+                                    scheduleTreeDump(v);
                                     if (debugLog()) {
                                         log(Log.INFO, TAG, "health root attached: "
                                                 + v.getClass().getSimpleName());
@@ -1043,6 +1024,68 @@ public class AdAwayModule extends XposedModule {
             ViewGroup vg = (ViewGroup) v;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 hideAqCard(vg.getChildAt(i));
+            }
+        }
+    }
+
+    /** 3 秒 / 10 秒各 dump 一次视图树（诊断用） */
+    private void scheduleTreeDump(final View root) {
+        if (root == null) {
+            return;
+        }
+        for (final long delay : new long[]{3000L, 10000L}) {
+            new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        log(Log.INFO, TAG, "TREE ==== begin " + root.getClass().getSimpleName()
+                                + " @" + delay);
+                        dumpViewTree(root, 0);
+                        log(Log.INFO, TAG, "TREE ==== end @" + delay);
+                    } catch (Throwable t) {
+                        log(Log.ERROR, TAG, "tree dump failed", t);
+                    }
+                }
+            }, delay);
+        }
+    }
+
+    private void dumpViewTree(View v, int depth) {
+        if (v == null || depth > 40) {
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < depth; i++) {
+            sb.append("  ");
+        }
+        sb.append(v.getClass().getName());
+        if (v.getId() != View.NO_ID) {
+            try {
+                sb.append(" id=").append(v.getResources().getResourceEntryName(v.getId()));
+            } catch (Throwable ignored) {
+                sb.append(" id=0x").append(Integer.toHexString(v.getId()));
+            }
+        }
+        if (v instanceof TextView) {
+            CharSequence cs = ((TextView) v).getText();
+            if (cs != null && cs.length() > 0) {
+                sb.append(" text='").append(cs.toString().replace('\n', ' ')).append("'");
+            }
+        }
+        sb.append(" h=").append(v.getHeight());
+        if (v.getVisibility() == View.GONE) {
+            sb.append(" GONE");
+        } else if (v.getVisibility() == View.INVISIBLE) {
+            sb.append(" INV");
+        }
+        if (v instanceof ViewGroup) {
+            sb.append(" kids=").append(((ViewGroup) v).getChildCount());
+        }
+        log(Log.INFO, TAG, "TREE " + sb);
+        if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) {
+                dumpViewTree(vg.getChildAt(i), depth + 1);
             }
         }
     }
@@ -1383,16 +1426,6 @@ public class AdAwayModule extends XposedModule {
      */
     private void collapseCardUp(View card) {
         if (card == null) {
-            return;
-        }
-        // 原生页：卡片 GONE 后由布局系统自动重排。任何位移/上卷都会挤乱同页其它卡片
-        // （v5 在原生页上卷父容器导致心率页错位），故这里只保留 GONE。
-        ViewParent cp = card.getParent();
-        boolean rn = isReactTree(card) || (cp instanceof View && isReactTree((View) cp));
-        if (!rn) {
-            if (debugLog()) {
-                log(Log.INFO, TAG, "native card gone, rely on reflow");
-            }
             return;
         }
         View node = card;
