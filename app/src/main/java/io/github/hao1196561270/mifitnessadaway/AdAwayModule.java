@@ -227,6 +227,11 @@ public class AdAwayModule extends XposedModule {
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_VIP_POPUP)) {
             hookVipPopup(cl);
         }
+        // 问诊页 Activity：点中空白/误触也进不去（直接 finish）
+        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+            hookConsultActivity(cl);
+        }
+
         // 网络层：拦截推广/问诊卡片接口（数据不进来 → RN 不会渲染卡片）
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
                 || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)
@@ -244,6 +249,31 @@ public class AdAwayModule extends XposedModule {
         // 手环/手机勿扰同步（独立开关，默认关；按约定不受总开关约束）
         if (dndSync()) {
             hookDndSync(cl);
+        }
+    }
+
+    /** 问诊相关页面：打开即关闭（拦截误触进问诊） */
+    private void hookConsultActivity(ClassLoader cl) {
+        String[] acts = new String[]{
+                "com.xiaomi.fitness.health.pingan.PinganHealthCareWebViewActivity"};
+        for (String act : acts) {
+            tryHook(act + ".onCreate (consult page block)", () -> {
+                Class<?> cls = Class.forName(act, true, cl);
+                Method m = findMethodByArity(cls, "onCreate", 1);
+                m.setAccessible(true);
+                hook(m).intercept(chain -> {
+                    Object result = chain.proceed();
+                    if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                        try {
+                            ((android.app.Activity) chain.getThisObject()).finish();
+                            log(Log.INFO, TAG, "consult activity auto-finished");
+                        } catch (Throwable ignored) {
+                            // ignore
+                        }
+                    }
+                    return result;
+                });
+            });
         }
     }
 
@@ -1495,6 +1525,52 @@ public class AdAwayModule extends XposedModule {
             }
             return;
         }
+        // RN 页：让 Yoga 重新布局（GONE 的卡会被算成 0 高），空间自然收拢、间距自然对齐
+        // 不再手动 translationY/压边距（那只会造成错位）
+        relayoutRnRoot(card);
+        return;
+    }
+
+    /** 向上找到 RN 根视图并请求重新布局（Yoga 会重新计算它的子项尺寸） */
+    private void relayoutRnRoot(View v) {
+        try {
+            View cur = v;
+            View root = null;
+            for (int i = 0; i < 30 && cur != null; i++) {
+                String cn = cur.getClass().getName();
+                if (cn.contains("ReactRootView") || cn.contains("ReactSurfaceView")
+                        || cn.contains("ReactRoot") || cn.contains("Yoga")) {
+                    root = cur;
+                }
+                ViewParent p = cur.getParent();
+                cur = (p instanceof View) ? (View) p : null;
+            }
+            if (root == null) {
+                // 退而求其次：找最近的 React 容器做 requestLayout
+                cur = v;
+                for (int i = 0; i < 20 && cur != null; i++) {
+                    if (cur.getClass().getName().contains("React")) {
+                        root = cur;
+                        break;
+                    }
+                    ViewParent p = cur.getParent();
+                    cur = (p instanceof View) ? (View) p : null;
+                }
+            }
+            if (root != null) {
+                root.requestLayout();
+                root.invalidate();
+                if (debugLog()) {
+                    log(Log.INFO, TAG, "RN root relayout requested: "
+                            + root.getClass().getSimpleName());
+                }
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "rn relayout failed", t);
+        }
+    }
+
+    private void collapseCardUpShiftUnused(View card) {
         View node = card;
         for (int lv = 0; lv < 4; lv++) {
             shiftSiblingsAfter(node);
