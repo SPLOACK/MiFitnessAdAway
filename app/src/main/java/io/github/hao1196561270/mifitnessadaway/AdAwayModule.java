@@ -828,6 +828,10 @@ public class AdAwayModule extends XposedModule {
         }
     }
 
+    private int mIdPinganCare;
+    private int mIdMinePingan;
+    private int mIdHealthBannerCardSet;
+
     /** 隐藏后禁用点击：节点本身 + 没有正常文案的祖先链（外层透明容器常残留点击监听） */
     private void disableClickTree(View v) {
         try {
@@ -1006,10 +1010,9 @@ public class AdAwayModule extends XposedModule {
                         + Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
                         + ", consult=" + Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)
                         + ", arg0=" + chain.getArg(0));
-                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
-                        || !Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                    return chain.proceed();
-                }
+                if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                return chain.proceed();
+            }
                 try {
                     ((View) chain.getThisObject()).setVisibility(View.GONE);
                 } catch (Throwable t) {
@@ -1048,10 +1051,9 @@ public class AdAwayModule extends XposedModule {
                     "getPingAnHealthCardOnlyModelList", int.class, String.class);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
-                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
-                        || !Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                    return chain.proceed();
-                }
+                if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                return chain.proceed();
+            }
                 if (debugLog()) {
                     log(Log.INFO, TAG, "consult card models emptied");
                 }
@@ -1064,10 +1066,9 @@ public class AdAwayModule extends XposedModule {
                     "getHealthVisitDoctorAndSleepBreathTemporaryStopCardModelList", int.class);
             m.setAccessible(true);
             hook(m).intercept(chain -> {
-                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
-                        || !Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                    return chain.proceed();
-                }
+                if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                return chain.proceed();
+            }
                 return Collections.emptyList();
             });
         });
@@ -1082,10 +1083,9 @@ public class AdAwayModule extends XposedModule {
                     Method m = clazz.getDeclaredMethod(methodName, cardView, int.class, String.class);
                     m.setAccessible(true);
                     hook(m).intercept(chain -> {
-                        if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
-                                || !Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
-                            return chain.proceed();
-                        }
+                        if (!Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                return chain.proceed();
+            }
                         if (debugLog()) {
                             log(Log.INFO, TAG, "consult card blocked: PingAnHealthExtKt." + methodName);
                         }
@@ -1208,6 +1208,13 @@ public class AdAwayModule extends XposedModule {
                 sb.append(" text='").append(cs.toString().replace('\n', ' ')).append("'");
             }
         }
+        if (v.getId() != View.NO_ID) {
+            try {
+                sb.append(" id=").append(v.getResources().getResourceEntryName(v.getId()));
+            } catch (Throwable ignored) {
+                sb.append(" id=0x").append(Integer.toHexString(v.getId()));
+            }
+        }
         sb.append(" h=").append(v.getHeight());
         log(Log.INFO, TAG, "TREE " + sb);
         if (v instanceof ViewGroup) {
@@ -1223,11 +1230,36 @@ public class AdAwayModule extends XposedModule {
         if (v == null) {
             return;
         }
+        try {
+            if (v.getResources() != null) {
+                if (mIdPinganCare == 0) {
+                    mIdPinganCare = v.getResources().getIdentifier(
+                            "pingan_health_care", "id", v.getContext().getPackageName());
+                }
+                if (mIdMinePingan == 0) {
+                    mIdMinePingan = v.getResources().getIdentifier(
+                            "mine_pingan_health", "id", v.getContext().getPackageName());
+                }
+                if (mIdHealthBannerCardSet == 0) {
+                    mIdHealthBannerCardSet = v.getResources().getIdentifier(
+                            "health_banner_card_set", "id", v.getContext().getPackageName());
+                }
+            }
+            if ((mIdPinganCare != 0 && v.getId() == mIdPinganCare)
+                    || (mIdMinePingan != 0 && v.getId() == mIdMinePingan)
+                    || (mIdHealthBannerCardSet != 0 && v.getId() == mIdHealthBannerCardSet)) {
+                if (Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+                    goneOnce(v, "consult card (by id)");
+                }
+                return;
+            }
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "consult id check failed", t);
+        }
         if (v instanceof TextView) {
             CharSequence cs = ((TextView) v).getText();
             String text = cs == null ? "" : cs.toString();
             if (!text.isEmpty() && text.contains("健康问诊")
-                    && Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_ALL)
                     && Prefs.isEnabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
                 hideConsultCardByAnchor((View) v);
             }
