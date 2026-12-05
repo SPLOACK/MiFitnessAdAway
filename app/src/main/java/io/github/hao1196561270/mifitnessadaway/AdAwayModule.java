@@ -502,6 +502,9 @@ public class AdAwayModule extends XposedModule {
     private static final String FAKE_PROMO_JSON =
             "{\"code\":0,\"message\":\"ok\",\"result\":{\"alipayDoctorItem\":[]}}";
 
+    private static final String FAKE_BANNER_JSON =
+            "{\"code\":0,\"message\":\"ok\",\"result\":{}}";
+
     private void hookOkhttpPromo(ClassLoader cl) throws Throwable {
         tryHook("okhttp3.internal.cache.CacheInterceptor.intercept (promo)", () -> {
             Class<?> ci = Class.forName("okhttp3.internal.cache.CacheInterceptor", true, cl);
@@ -515,15 +518,20 @@ public class AdAwayModule extends XposedModule {
                 }
                 Object okChain = chain.getArg(0);
                 String url = callString(callObject(okChain, "request"), "url");
-                if (url == null || !isPromoUrl(url)) {
+                if (url == null) {
                     return chain.proceed();
                 }
-                Object fake = buildFakeResponse(cl, okChain);
+                boolean promo = isPromoUrl(url);
+                boolean banner = url.contains("banner");
+                if (!promo && !banner) {
+                    return chain.proceed();
+                }
+                Object fake = buildFakeResponse(cl, okChain, promo ? FAKE_PROMO_JSON : FAKE_BANNER_JSON);
                 if (fake == null) {
                     return chain.proceed();
                 }
                 if (debugLog()) {
-                    log(Log.INFO, TAG, "promo blocked: " + url);
+                    log(Log.INFO, TAG, (promo ? "promo blocked: " : "banner blocked: ") + url);
                 }
                 return fake;
             });
@@ -552,7 +560,7 @@ public class AdAwayModule extends XposedModule {
         return r == null ? null : r.toString();
     }
 
-    private Object buildFakeResponse(ClassLoader cl, Object okChain) {
+    private Object buildFakeResponse(ClassLoader cl, Object okChain, String json) {
         try {
             Object request = callObject(okChain, "request");
             Class<?> reqCls = Class.forName("okhttp3.Request", true, cl);
@@ -569,7 +577,7 @@ public class AdAwayModule extends XposedModule {
             Object mediaType = mtCls.getMethod("parse", String.class)
                     .invoke(null, "application/json; charset=utf-8");
             Object body = rbCls.getMethod("create", mtCls, String.class)
-                    .invoke(null, mediaType, FAKE_PROMO_JSON);
+                    .invoke(null, mediaType, json);
             builderCls.getMethod("body", rbCls).invoke(builder, body);
             return builderCls.getMethod("build").invoke(builder);
         } catch (Throwable t) {
