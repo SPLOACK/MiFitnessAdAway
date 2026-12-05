@@ -227,9 +227,65 @@ public class AdAwayModule extends XposedModule {
         if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_VIP_POPUP)) {
             hookVipPopup(cl);
         }
+        // 网络层：拦截推广/问诊卡片接口（数据不进来 → RN 不会渲染卡片）
+        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
+                || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)
+                || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+            hookOkhttpPromo(cl);
+        }
+
+        // 启动时清理 RN AsyncStorage 里的推广缓存（不清理的话"数据没了卡片还在"）
+        if (Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
+                || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)
+                || Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_HEALTH_CONSULT)) {
+            cleanRnStorage();
+        }
+
         // 手环/手机勿扰同步（独立开关，默认关；按约定不受总开关约束）
         if (dndSync()) {
             hookDndSync(cl);
+        }
+    }
+
+    /** 清理 RN AsyncStorage（databases/RKStorage 的 catalystLocalStorage 表）里的推广缓存 */
+    private void cleanRnStorage() {
+        try {
+            Context ctx = targetContext();
+            if (ctx == null) {
+                return;
+            }
+            File db = ctx.getDatabasePath("RKStorage");
+            if (db == null || !db.exists() || db.length() <= 0) {
+                return;
+            }
+            android.database.sqlite.SQLiteDatabase sql = null;
+            try {
+                sql = android.database.sqlite.SQLiteDatabase.openDatabase(
+                        db.getPath(), null, android.database.sqlite.SQLiteDatabase.OPEN_READWRITE);
+            } catch (Throwable t) {
+                if (debugLog()) {
+                    log(Log.INFO, TAG, "RN storage busy, skip: " + t.getMessage());
+                }
+                return;
+            }
+            String[] likes = new String[]{
+                    "%member%", "%vip%", "%doctor%", "%banner%",
+                    "%consult%", "%promotion%", "%pingan%"};
+            int total = 0;
+            for (String like : likes) {
+                try {
+                    total += sql.delete("catalystLocalStorage", "key LIKE ?", new String[]{like});
+                } catch (Throwable ignored) {
+                    // 单条失败不影响其它
+                }
+            }
+            try {
+                sql.close();
+            } catch (Throwable ignored) {
+            }
+            log(Log.INFO, TAG, "RN storage cleaned, rows=" + total);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "RN storage clean failed", t);
         }
     }
 
@@ -2709,4 +2765,103 @@ public class AdAwayModule extends XposedModule {
             log(Log.ERROR, TAG, "dnd permission check failed", t);
         }
     }
+private static final String[] PROMO_MARKERS = {
+            "payments/promotion",
+            "membership/config",
+            "membership/info/v2",
+            "get_medical_member_benefit",
+            "get_alipay_doctor_item",
+            "get_alipay_inquiry_info",
+            "getMemberInfo",
+            "queryBannerListV2",
+            "getBannerListV2"
+    };
+
+    private static final String FAKE_PROMO_JSON =
+            "{\"code\":0,\"message\":\"ok\",\"result\":{\"alipayDoctorItem\":[]}}";
+
+    private static final String FAKE_BANNER_JSON =
+            "{\"code\":0,\"message\":\"ok\",\"result\":{}}";
+
+    private void hookOkhttpPromo(ClassLoader cl) throws Throwable {
+        tryHook("okhttp3.internal.cache.CacheInterceptor.intercept (promo)", () -> {
+            Class<?> ci = Class.forName("okhttp3.internal.cache.CacheInterceptor", true, cl);
+            Class<?> chainCls = Class.forName("okhttp3.Interceptor$Chain", true, cl);
+            Method m = ci.getDeclaredMethod("intercept", chainCls);
+            m.setAccessible(true);
+            hook(m).intercept(chain -> {
+                if (!Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_VIP)
+                        && !Prefs.enabled(mPrefs, Prefs.KEY_ENABLE_MINE_DOCTOR)) {
+                    return chain.proceed();
+                }
+                Object okChain = chain.getArg(0);
+                String url = callString(callObject(okChain, "request"), "url");
+                if (url == null) {
+                    return chain.proceed();
+                }
+                boolean promo = isPromoUrl(url);
+                boolean banner = url.contains("banner");
+                if (!promo && !banner) {
+                    return chain.proceed();
+                }
+                Object fake = buildFakeResponse(cl, okChain, promo ? FAKE_PROMO_JSON : FAKE_BANNER_JSON);
+                if (fake == null) {
+                    return chain.proceed();
+                }
+                if (debugLog()) {
+                    log(Log.INFO, TAG, (promo ? "promo blocked: " : "banner blocked: ") + url);
+                }
+                return fake;
+            });
+        });
+    }
+
+    private static boolean isPromoUrl(String url) {
+        for (String marker : PROMO_MARKERS) {
+            if (url.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static Object callObject(Object target, String method) {
+        try {
+            return target.getClass().getMethod(method).invoke(target);
+        } catch (Throwable t) {
+            return null;
+        }
+    }
+
+    private static String callString(Object target, String method) {
+        Object r = callObject(target, method);
+        return r == null ? null : r.toString();
+    }
+
+    private Object buildFakeResponse(ClassLoader cl, Object okChain, String json) {
+        try {
+            Object request = callObject(okChain, "request");
+            Class<?> reqCls = Class.forName("okhttp3.Request", true, cl);
+            Class<?> protoCls = Class.forName("okhttp3.Protocol", true, cl);
+            Class<?> mtCls = Class.forName("okhttp3.MediaType", true, cl);
+            Class<?> rbCls = Class.forName("okhttp3.ResponseBody", true, cl);
+            Class<?> builderCls = Class.forName("okhttp3.Response$Builder", true, cl);
+            Object builder = builderCls.getConstructor().newInstance();
+            builderCls.getMethod("request", reqCls).invoke(builder, request);
+            Object proto = protoCls.getField("HTTP_1_1").get(null);
+            builderCls.getMethod("protocol", protoCls).invoke(builder, proto);
+            builderCls.getMethod("code", int.class).invoke(builder, 200);
+            builderCls.getMethod("message", String.class).invoke(builder, "OK");
+            Object mediaType = mtCls.getMethod("parse", String.class)
+                    .invoke(null, "application/json; charset=utf-8");
+            Object body = rbCls.getMethod("create", mtCls, String.class)
+                    .invoke(null, mediaType, json);
+            builderCls.getMethod("body", rbCls).invoke(builder, body);
+            return builderCls.getMethod("build").invoke(builder);
+        } catch (Throwable t) {
+            log(Log.ERROR, TAG, "fake promo response failed", t);
+            return null;
+        }
+    }
+
 }
