@@ -1363,14 +1363,15 @@ public class AdAwayModule extends XposedModule {
                 }
             }
             String key = Integer.toHexString(System.identityHashCode(card));
-            handledCards.add(key);
             if (card.getVisibility() != View.GONE) {
+                handledCards.add(key);
                 card.setVisibility(View.GONE);
                 disableClickTree(card);
                 log(Log.INFO, TAG, "hidden: " + titleKw + "整卡 layer="
                         + card.getClass().getSimpleName() + " (h=" + card.getHeight() + ")");
+                // 只收拢一次：shiftSiblingsAfter 是累加位移，重复执行会让整页逐轮上飘
+                collapseCardUp(card);
             }
-            collapseCardUp(card);
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "hideWholeCard error", t);
         }
