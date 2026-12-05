@@ -636,8 +636,8 @@ public class AdAwayModule extends XposedModule {
     /** aqContainer 资源 id（首次扫描时按包名解析，避免异常） */
     private int mAqContainerResId;
 
-    /** 已对每个子视图施加的 translationY（幂等记账：RN 重置后下一轮能压回去） */
-    private final java.util.Map<String, Integer> mShiftApplied = new java.util.HashMap<>();
+    /** 已被我们隐藏的视图 -> 隐藏前高度（GONE 后 getHeight() 为 0，位移计算要用） */
+    private final java.util.Map<String, Integer> mHiddenHeights = new java.util.HashMap<>();
 
     /**
      * 运动页锚点策略：找到「训练指标」文本，其所在行之后的所有兄弟（运动团/活动推荐
@@ -885,43 +885,29 @@ public class AdAwayModule extends XposedModule {
                 return;
             }
             ViewGroup vg = (ViewGroup) p;
-            int h = goneView.getHeight();
-            if (h <= 0) {
-                h = goneView.getMeasuredHeight();
-            }
-            if (h <= 0) {
-                return;
-            }
-            boolean after = false;
+            int dead = 0;
             for (int i = 0; i < vg.getChildCount(); i++) {
                 View child = vg.getChildAt(i);
-                if (child == goneView) {
-                    after = true;
+                String ck = Integer.toHexString(System.identityHashCode(child));
+                Integer hiddenH = mHiddenHeights.get(ck);
+                if (child.getVisibility() == View.GONE && hiddenH != null) {
+                    dead += hiddenH;
                     continue;
                 }
-                if (after && child.getVisibility() != View.GONE) {
-                    String sk = Integer.toHexString(System.identityHashCode(child));
-                    Integer prev = mShiftApplied.get(sk);
-                    int want = (prev == null ? 0 : prev) - h;
+                if (child.getVisibility() != View.GONE && dead > 0) {
+                    int want = -dead;
                     if (child.getTranslationY() != want) {
                         child.setTranslationY(want);
                     }
-                    mShiftApplied.put(sk, want);
-                    // 同步压缩 topMargin：只做 translationY 的话 RN 布局空间还在，会留白
-                    try {
-                        ViewGroup.LayoutParams lp = child.getLayoutParams();
-                        if (lp instanceof ViewGroup.MarginLayoutParams) {
-                            ViewGroup.MarginLayoutParams mlp = (ViewGroup.MarginLayoutParams) lp;
-                            mlp.topMargin -= h;
-                            child.setLayoutParams(mlp);
-                        }
-                    } catch (Throwable ignored) {
-                        // ignore
-                    }
-                    if (debugLog()) {
-                        log(Log.INFO, TAG, "shifted up by " + h + ": " + child.getClass().getSimpleName());
+                } else if (child.getVisibility() != View.GONE) {
+                    // 没有死区时把位移归零（避免旧位移残留）
+                    if (child.getTranslationY() != 0) {
+                        child.setTranslationY(0);
                     }
                 }
+            }
+            if (debugLog()) {
+                log(Log.INFO, TAG, "shift recomputed, dead=" + dead);
             }
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "shiftSiblingsAfter error", t);
@@ -1459,14 +1445,18 @@ public class AdAwayModule extends XposedModule {
             }
             String key = Integer.toHexString(System.identityHashCode(card));
             if (card.getVisibility() != View.GONE) {
+                int cardH = card.getHeight() > 0 ? card.getHeight() : card.getMeasuredHeight();
+                if (cardH > 0) {
+                    mHiddenHeights.put(key, cardH);
+                }
                 handledCards.add(key);
                 card.setVisibility(View.GONE);
                 disableClickTree(card);
                 log(Log.INFO, TAG, "hidden: " + titleKw + "整卡 layer="
-                        + card.getClass().getSimpleName() + " (h=" + card.getHeight() + ")");
+                        + card.getClass().getSimpleName() + " (h=" + cardH + ")");
                 blockTouchOnBlank(card);
             }
-            // 每轮都重新施加位移（幂等）：RN 重新渲染会重置 translationY，不重压缝就会回来
+            // 每轮重算位移（绝对位置、不累加）：RN 重新渲染会重置 translationY，必须重压
             collapseCardUp(card);
         } catch (Throwable t) {
             log(Log.ERROR, TAG, "hideWholeCard error", t);
